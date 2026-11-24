@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/environment.schema.json",
+  "title": "Agent Factory Environment (environments/*.yaml)",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "sandbox"],
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": { "const": "agent-factory/v1" },
+    "kind": { "const": "Environment" },
+    "metadata": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" }
+      }
+    },
+    "sandbox": {
+      "type": "object",
+      "required": ["type"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "enum": ["remote"] },
+        "sources": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["type", "target"],
+            "additionalProperties": false,
+            "properties": {
+              "type": { "type": "string", "enum": ["repository", "gcs", "inline"] },
+              "source": { "type": "string" },
+              "target": { "type": "string", "not": { "const": "/" } },
+              "content": { "type": "string" }
+            }
+          }
+        },
+        "env": {
+          "type": "object",
+          "additionalProperties": { "type": "string" },
+          "description": "Non-secret literal environment variables injected into the sandbox."
+        },
+        "network": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "allowlist": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["domain"],
+                "additionalProperties": false,
+                "properties": {
+                  "domain": { "type": "string", "minLength": 1 },
+                  "credential": { "type": "string" },
+                  "transform": {
+                    "type": "object",
+                    "additionalProperties": { "type": "string" }
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

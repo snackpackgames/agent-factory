@@ -1,0 +1,5 @@
+/bin/
+/dist/
+/agent-factory
+/*.exe
+.DS_Store

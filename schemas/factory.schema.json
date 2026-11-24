@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/factory.schema.json",
+  "title": "Agent Factory Manifest (factory.yaml)",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "provider", "defaults"],
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": { "const": "agent-factory/v1" },
+    "kind": { "const": "Factory" },
+    "metadata": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "repo": { "type": "string" },
+        "default_branch": { "type": "string", "default": "main" }
+      }
+    },
+    "provider": {
+      "type": "object",
+      "required": ["type", "agent"],
+      "additionalProperties": false,
+      "properties": {
+        "type": { "type": "string", "enum": ["gemini-triggers"] },
+        "agent": { "type": "string", "examples": ["antigravity-preview-09-2026"] }
+      }
+    },
+    "defaults": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "time_zone": { "type": "string", "examples": ["America/Los_Angeles", "UTC"] },
+        "model": { "type": "string", "examples": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"] },
+        "max_total_tokens": { "type": "integer", "minimum": 1 },
+        "execution_timeout_seconds": { "type": "integer", "minimum": 1 },
+        "max_consecutive_failures": { "type": "integer", "minimum": 1 },
+        "environment": { "type": "string" }
+      }
+    },
+    "templates": {
+      "type": "object",
+      "additionalProperties": { "type": "string" },
+      "description": "Named template registries mapping scheme names (e.g. 'home') to base URLs or local paths."
+    },
+    "credentials": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "type"],
+        "additionalProperties": false,
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "type": { "type": "string", "enum": ["bearer_token", "oauth2", "environment_variable"] },
+          "description": { "type": "string" }
+        }
+      }
+    }
+  }
+}

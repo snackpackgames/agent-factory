@@ -1,0 +1,164 @@
+package reconcile
+
+import (
+	"context"
+	"strings"
+	"testing"
+
+	"github.com/snackpackgames/agent-factory/internal/config"
+	"github.com/snackpackgames/agent-factory/internal/gemini"
+)
+
+type fakeAPI struct {
+	created []gemini.Trigger
+	updated map[string]map[string]any
+	deleted []string
+}
+
+func (f *fakeAPI) CreateTrigger(_ context.Context, t gemini.Trigger) (gemini.Trigger, error) {
+	t.ID = "trg-new-1"
+	f.created = append(f.created, t)
+	return t, nil
+}
+
+func (f *fakeAPI) UpdateTrigger(_ context.Context, id string, patch map[string]any) (gemini.Trigger, error) {
+	if f.updated == nil {
+		f.updated = make(map[string]map[string]any)
+	}
+	f.updated[id] = patch
+	return gemini.Trigger{ID: id}, nil
+}
+
+func (f *fakeAPI) DeleteTrigger(_ context.Context, id string) error {
+	f.deleted = append(f.deleted, id)
+	return nil
+}
+
+func sampleFactory() *config.LoadedFactory {
+	env := config.Environment{
+		APIVersion: config.APIVersion,
+		Kind:       "Environment",
+		Metadata:   config.EnvironmentMetadata{Name: "default"},
+		Sandbox:    config.SandboxConfig{Type: "remote"},
+	}
+	return &config.LoadedFactory{
+		Factory: config.Factory{
+			Metadata:    config.FactoryMetadata{Name: "ansible"},
+			Credentials: []config.CredentialRef{{ID: "github-ansible-pat", Type: "bearer_token"}},
+		},
+		Environments: map[string]config.Environment{"default": env},
+		Automations: []config.ResolvedAutomation{
+			{
+				DisplayName:             "ansible/implement",
+				Name:                    "implement",
+				Enabled:                 false,
+				Schedule:                "0 2 * * *",
+				TimeZone:                "America/Los_Angeles",
+				Agent:                   "antigravity-preview-09-2026",
+				Model:                   "gemini-3.8-flash",
+				MaxTotalTokens:          500000,
+				ExecutionTimeoutSeconds: 1800,
+				MaxConsecutiveFailures:  3,
+				EnvironmentName:         "default",
+				Environment:             env,
+				RenderedPrompt:          "Implement prompt v2",
+			},
+			{
+				DisplayName:             "ansible/wayfinding",
+				Name:                    "wayfinding",
+				Enabled:                 true,
+				Schedule:                "0 1 * * *",
+				TimeZone:                "America/Los_Angeles",
+				Agent:                   "antigravity-preview-09-2026",
+				Model:                   "gemini-3.5-flash-lite",
+				MaxTotalTokens:          400000,
+				ExecutionTimeoutSeconds: 1200,
+				MaxConsecutiveFailures:  3,
+				EnvironmentName:         "default",
+				Environment:             env,
+				RenderedPrompt:          "Wayfinding prompt v1",
+			},
+		},
+	}
+}
+
+func TestComputePlanAndApply(t *testing.T) {
+	loaded := sampleFactory()
+
+	existingWayfinding := BuildDesiredTrigger(loaded.Automations[1])
+	existingWayfinding.ID = "trg-wf-1"
+
+	// Simulate:
+	// - ansible/implement does not exist yet (and wants enabled: false -> create + pause)
+	// - ansible/wayfinding exists and matches exactly (unchanged)
+	// - ansible/legacy exists live but is not in YAML (orphan)
+	// - other-factory/nightly belongs to a different factory (must be ignored!)
+	liveTriggers := []gemini.Trigger{
+		existingWayfinding,
+		{ID: "trg-legacy", DisplayName: "ansible/legacy", Schedule: "0 3 * * *", TimeZone: "UTC", Status: "active"},
+		{ID: "trg-other", DisplayName: "other-factory/nightly", Schedule: "0 4 * * *", TimeZone: "UTC", Status: "active"},
+	}
+	liveCreds := []gemini.Credential{{ID: "github-ansible-pat", Type: "bearer_token"}}
+
+	plan := ComputePlan(loaded, liveTriggers, liveCreds, false)
+	if len(plan.MissingCredentials) != 0 {
+		t.Fatalf("unexpected missing credentials: %v", plan.MissingCredentials)
+	}
+	if len(plan.Actions) != 3 {
+		t.Fatalf("expected 3 actions (create, unchanged, orphan), got %d: %+v", len(plan.Actions), plan.Actions)
+	}
+	if plan.Actions[0].Type != ActionCreate || plan.Actions[0].DisplayName != "ansible/implement" {
+		t.Errorf("action[0] = %+v, want create ansible/implement", plan.Actions[0])
+	}
+	if plan.Actions[1].Type != ActionUnchanged || plan.Actions[1].DisplayName != "ansible/wayfinding" {
+		t.Errorf("action[1] = %+v, want unchanged ansible/wayfinding", plan.Actions[1])
+	}
+	if plan.Actions[2].Type != ActionOrphan || plan.Actions[2].DisplayName != "ansible/legacy" {
+		t.Errorf("action[2] = %+v, want orphan ansible/legacy", plan.Actions[2])
+	}
+
+	api := &fakeAPI{}
+	logs, err := Apply(context.Background(), api, plan)
+	if err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+	if len(api.created) != 1 {
+		t.Fatalf("expected 1 created trigger, got %d", len(api.created))
+	}
+	if api.updated["trg-new-1"]["status"] != "paused" {
+		t.Errorf("expected newly created disabled trigger to be paused, got patch: %+v", api.updated["trg-new-1"])
+	}
+	if len(api.deleted) != 0 {
+		t.Errorf("orphan must not be deleted without --prune, got deleted: %v", api.deleted)
+	}
+	md := FormatPlanMarkdown(plan)
+	if !strings.Contains(md, "`+ create`") || !strings.Contains(md, "`! orphan`") {
+		t.Errorf("unexpected markdown plan:\n%s", md)
+	}
+	_ = logs
+
+	// Now test --prune deletes orphan
+	prunePlan := ComputePlan(loaded, liveTriggers, liveCreds, true)
+	if prunePlan.Actions[2].Type != ActionDelete {
+		t.Fatalf("expected delete with prune=true, got %s", prunePlan.Actions[2].Type)
+	}
+	api2 := &fakeAPI{}
+	if _, err := Apply(context.Background(), api2, prunePlan); err != nil {
+		t.Fatalf("Apply with prune failed: %v", err)
+	}
+	if len(api2.deleted) != 1 || api2.deleted[0] != "trg-legacy" {
+		t.Errorf("expected trg-legacy deleted, got %v", api2.deleted)
+	}
+}
+
+func TestApplyBlocksWhenCredentialMissing(t *testing.T) {
+	loaded := sampleFactory()
+	plan := ComputePlan(loaded, nil, nil, false)
+	if len(plan.MissingCredentials) != 1 || plan.MissingCredentials[0] != "github-ansible-pat" {
+		t.Fatalf("expected github-ansible-pat missing, got %v", plan.MissingCredentials)
+	}
+	_, err := Apply(context.Background(), &fakeAPI{}, plan)
+	if err == nil || !strings.Contains(err.Error(), "missing required Gemini credentials") {
+		t.Fatalf("expected missing credential error, got: %v", err)
+	}
+}

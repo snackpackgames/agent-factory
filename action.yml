@@ -1,0 +1,128 @@
+name: "Agent Factory Reconciler"
+description: "Declarative YAML validate / plan / apply / run for Gemini API Antigravity Triggers"
+branding:
+  icon: "cpu"
+  color: "purple"
+
+inputs:
+  command:
+    description: "Command to run: validate | plan | apply | run | status"
+    required: true
+    default: "plan"
+  dir:
+    description: "Path to .agent-factory directory"
+    required: false
+    default: ".agent-factory"
+  automation:
+    description: "Automation name (required when command is 'run')"
+    required: false
+    default: ""
+  prune:
+    description: "Pass --prune to plan/apply to delete orphaned triggers"
+    required: false
+    default: "false"
+  comment_pr:
+    description: "Post Markdown plan diff on the current Pull Request (when command is 'plan')"
+    required: false
+    default: "true"
+  gemini_api_key:
+    description: "Gemini API key (required for plan, apply, run, status)"
+    required: false
+    default: ""
+  github_token:
+    description: "GitHub token for posting PR comments (defaults to github.token)"
+    required: false
+    default: "${{ github.token }}"
+  go_version:
+    description: "Go version used to build agent-factory from this action ref"
+    required: false
+    default: "1.24"
+
+outputs:
+  plan_markdown:
+    description: "Rendered Markdown plan (populated when command is 'plan')"
+    value: ${{ steps.exec.outputs.plan_markdown }}
+
+runs:
+  using: "composite"
+  steps:
+    - name: Set up Go
+      uses: actions/setup-go@v5
+      with:
+        go-version: ${{ inputs.go_version }}
+
+    - name: Build agent-factory
+      shell: bash
+      run: |
+        cd "${{ github.action_path }}"
+        go build -o "${RUNNER_TEMP}/agent-factory" ./cmd/agent-factory
+
+    - name: Run agent-factory
+      id: exec
+      shell: bash
+      env:
+        GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
+        INPUT_COMMAND: ${{ inputs.command }}
+        INPUT_DIR: ${{ inputs.dir }}
+        INPUT_AUTOMATION: ${{ inputs.automation }}
+        INPUT_PRUNE: ${{ inputs.prune }}
+      run: |
+        set -euo pipefail
+        BIN="${RUNNER_TEMP}/agent-factory"
+        PRUNE_FLAG=""
+        if [ "${INPUT_PRUNE}" = "true" ]; then
+          PRUNE_FLAG="--prune"
+        fi
+
+        case "${INPUT_COMMAND}" in
+          validate)
+            "$BIN" validate --dir "${INPUT_DIR}"
+            ;;
+          plan)
+            PLAN_MD="$("$BIN" plan --dir "${INPUT_DIR}" --markdown ${PRUNE_FLAG})"
+            echo "$PLAN_MD"
+            {
+              echo "plan_markdown<<EOF_PLAN"
+              echo "$PLAN_MD"
+              echo "EOF_PLAN"
+            } >> "$GITHUB_OUTPUT"
+            ;;
+          apply)
+            "$BIN" apply --dir "${INPUT_DIR}" ${PRUNE_FLAG}
+            ;;
+          run)
+            if [ -z "${INPUT_AUTOMATION}" ]; then
+              echo "Error: inputs.automation is required when command=run" >&2
+              exit 2
+            fi
+            "$BIN" run --dir "${INPUT_DIR}" "${INPUT_AUTOMATION}"
+            ;;
+          status)
+            "$BIN" status --dir "${INPUT_DIR}"
+            ;;
+          *)
+            echo "Unknown command: ${INPUT_COMMAND}" >&2
+            exit 2
+            ;;
+        esac
+
+    - name: Comment plan on PR
+      if: inputs.command == 'plan' && inputs.comment_pr == 'true' && github.event_name == 'pull_request'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        PLAN_MD: ${{ steps.exec.outputs.plan_markdown }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        MARKER="<!-- agent-factory-plan -->"
+        BODY="${MARKER}"$'\n'"${PLAN_MD}"
+        EXISTING_ID="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+          --jq "[.[] | select(.body | startswith(\"${MARKER}\"))][0].id // empty")"
+        if [ -n "${EXISTING_ID}" ]; then
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" \
+            -f body="${BODY}" >/dev/null
+        else
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            -f body="${BODY}" >/dev/null
+        fi

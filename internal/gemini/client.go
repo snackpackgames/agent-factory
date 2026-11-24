@@ -1,0 +1,266 @@
+package gemini
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/snackpackgames/agent-factory/internal/config"
+)
+
+const DefaultBaseURL = "https://generativelanguage.googleapis.com/v1beta"
+
+// Client talks to the Gemini Developer API v1beta Triggers and Credentials endpoints.
+type Client struct {
+	BaseURL    string
+	APIKey     string
+	HTTPClient *http.Client
+}
+
+func NewClient(apiKey string) *Client {
+	return &Client{
+		BaseURL: DefaultBaseURL,
+		APIKey:  apiKey,
+		HTTPClient: &http.Client{
+			Timeout: 60 * time.Second,
+		},
+	}
+}
+
+// Trigger mirrors the Gemini API v1beta Trigger resource.
+type Trigger struct {
+	ID                      string             `json:"id,omitempty"`
+	DisplayName             string             `json:"display_name"`
+	Schedule                string             `json:"schedule"`
+	TimeZone                string             `json:"time_zone"`
+	Status                  string             `json:"status,omitempty"` // "active" | "paused" | "disabled"
+	NextRunTime             string             `json:"next_run_time,omitempty"`
+	ConsecutiveFailureCount int                `json:"consecutive_failure_count,omitempty"`
+	MaxConsecutiveFailures  int                `json:"max_consecutive_failures,omitempty"`
+	ExecutionTimeoutSeconds int                `json:"execution_timeout_seconds,omitempty"`
+	Interaction             InteractionRequest `json:"interaction"`
+}
+
+type InteractionRequest struct {
+	Agent       string          `json:"agent"`
+	AgentConfig AgentConfig     `json:"agent_config"`
+	Input       []InputPart     `json:"input"`
+	Environment EnvironmentSpec `json:"environment"`
+}
+
+type AgentConfig struct {
+	Type           string `json:"type"`
+	Model          string `json:"model,omitempty"`
+	MaxTotalTokens string `json:"max_total_tokens,omitempty"`
+}
+
+type InputPart struct {
+	Type string `json:"type"`
+	Text string `json:"text"`
+}
+
+type EnvironmentSpec struct {
+	Type    string                `json:"type"`
+	Sources []config.SourceMount  `json:"sources,omitempty"`
+	Env     map[string]string     `json:"env,omitempty"`
+	Network *config.NetworkConfig `json:"network,omitempty"`
+}
+
+type TriggerListResponse struct {
+	Triggers      []Trigger `json:"triggers"`
+	NextPageToken string    `json:"next_page_token,omitempty"`
+}
+
+type TriggerExecution struct {
+	ID            string `json:"id,omitempty"`
+	Status        string `json:"status,omitempty"`
+	InteractionID string `json:"interaction_id,omitempty"`
+	EnvironmentID string `json:"environment_id,omitempty"`
+	StartTime     string `json:"start_time,omitempty"`
+	EndTime       string `json:"end_time,omitempty"`
+	Error         string `json:"error,omitempty"`
+}
+
+type TriggerExecutionListResponse struct {
+	Executions    []TriggerExecution `json:"executions"`
+	NextPageToken string             `json:"next_page_token,omitempty"`
+}
+
+// Credential mirrors the Gemini API v1beta Credential resource.
+type Credential struct {
+	ID         string `json:"id,omitempty"`
+	Type       string `json:"type"`
+	Token      string `json:"token,omitempty"`
+	HeaderName string `json:"header_name,omitempty"`
+	Status     string `json:"status,omitempty"`
+	CreateTime string `json:"create_time,omitempty"`
+	UpdateTime string `json:"update_time,omitempty"`
+}
+
+type CredentialListResponse struct {
+	Credentials   []Credential `json:"credentials"`
+	NextPageToken string       `json:"next_page_token,omitempty"`
+}
+
+// APIError captures non-2xx responses from the Gemini API.
+type APIError struct {
+	StatusCode int
+	Method     string
+	URL        string
+	Body       string
+}
+
+func (e *APIError) Error() string {
+	return fmt.Sprintf("gemini api %s %s returned HTTP %d: %s", e.Method, e.URL, e.StatusCode, e.Body)
+}
+
+func (c *Client) do(ctx context.Context, method, path string, reqBody any, respBody any) error {
+	base := strings.TrimRight(c.BaseURL, "/")
+	if base == "" {
+		base = DefaultBaseURL
+	}
+	url := base + path
+
+	var bodyReader io.Reader
+	if reqBody != nil {
+		b, err := json.Marshal(reqBody)
+		if err != nil {
+			return fmt.Errorf("marshal request: %w", err)
+		}
+		bodyReader = bytes.NewReader(b)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, method, url, bodyReader)
+	if err != nil {
+		return fmt.Errorf("build request: %w", err)
+	}
+	req.Header.Set("x-goog-api-key", c.APIKey)
+	req.Header.Set("Accept", "application/json")
+	if reqBody != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+
+	httpClient := c.HTTPClient
+	if httpClient == nil {
+		httpClient = &http.Client{Timeout: 60 * time.Second}
+	}
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("request %s %s: %w", method, url, err)
+	}
+	defer resp.Body.Close()
+
+	raw, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return fmt.Errorf("read response %s %s: %w", method, url, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return &APIError{
+			StatusCode: resp.StatusCode,
+			Method:     method,
+			URL:        url,
+			Body:       strings.TrimSpace(string(raw)),
+		}
+	}
+	if respBody != nil && len(bytes.TrimSpace(raw)) > 0 {
+		if err := json.Unmarshal(raw, respBody); err != nil {
+			return fmt.Errorf("decode response %s %s: %w", method, url, err)
+		}
+	}
+	return nil
+}
+
+func (c *Client) ListTriggers(ctx context.Context) ([]Trigger, error) {
+	var all []Trigger
+	pageToken := ""
+	for {
+		path := "/triggers?page_size=100"
+		if pageToken != "" {
+			path += "&page_token=" + pageToken
+		}
+		var page TriggerListResponse
+		if err := c.do(ctx, http.MethodGet, path, nil, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Triggers...)
+		if page.NextPageToken == "" {
+			break
+		}
+		pageToken = page.NextPageToken
+	}
+	return all, nil
+}
+
+func (c *Client) CreateTrigger(ctx context.Context, t Trigger) (Trigger, error) {
+	var out Trigger
+	err := c.do(ctx, http.MethodPost, "/triggers", t, &out)
+	return out, err
+}
+
+func (c *Client) UpdateTrigger(ctx context.Context, id string, patch map[string]any) (Trigger, error) {
+	var out Trigger
+	err := c.do(ctx, http.MethodPatch, "/triggers/"+id, patch, &out)
+	return out, err
+}
+
+func (c *Client) DeleteTrigger(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/triggers/"+id, nil, nil)
+}
+
+func (c *Client) RunTrigger(ctx context.Context, id string) (TriggerExecution, error) {
+	var out TriggerExecution
+	err := c.do(ctx, http.MethodPost, "/triggers/"+id+"/executions", map[string]any{}, &out)
+	return out, err
+}
+
+func (c *Client) ListTriggerExecutions(ctx context.Context, id string) ([]TriggerExecution, error) {
+	var out TriggerExecutionListResponse
+	err := c.do(ctx, http.MethodGet, "/triggers/"+id+"/executions", nil, &out)
+	return out.Executions, err
+}
+
+func (c *Client) ListCredentials(ctx context.Context) ([]Credential, error) {
+	var all []Credential
+	pageToken := ""
+	for {
+		path := "/credentials?page_size=100"
+		if pageToken != "" {
+			path += "&page_token=" + pageToken
+		}
+		var page CredentialListResponse
+		if err := c.do(ctx, http.MethodGet, path, nil, &page); err != nil {
+			return nil, err
+		}
+		all = append(all, page.Credentials...)
+		if page.NextPageToken == "" {
+			break
+		}
+		pageToken = page.NextPageToken
+	}
+	return all, nil
+}
+
+func (c *Client) CreateCredential(ctx context.Context, cred Credential) (Credential, error) {
+	var out Credential
+	err := c.do(ctx, http.MethodPost, "/credentials", cred, &out)
+	return out, err
+}
+
+func (c *Client) RotateCredential(ctx context.Context, id, credType, token string) (Credential, error) {
+	var out Credential
+	patch := map[string]any{
+		"type":  credType,
+		"token": token,
+	}
+	err := c.do(ctx, http.MethodPatch, "/credentials/"+id, patch, &out)
+	return out, err
+}
+
+func (c *Client) DeleteCredential(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodDelete, "/credentials/"+id, nil, nil)
+}

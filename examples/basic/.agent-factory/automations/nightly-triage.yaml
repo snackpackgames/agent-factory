@@ -1,0 +1,22 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: nightly-triage
+  description: Triage open needs-triage GitHub issues once per night
+
+enabled: true
+schedule: "0 2 * * *"
+environment: default
+
+runtime:
+  model: gemini-3.5-flash-lite
+  max_total_tokens: 250000
+  execution_timeout_seconds: 900
+
+prompt:
+  inline: |
+    Reset /workspace/repo to origin/main, list open issues labeled `needs-triage`
+    via the GitHub REST API (authenticated automatically by the egress proxy),
+    and post a concise feasibility & labeling recommendation on the oldest
+    unanswered issue. Touch at most one issue per run.

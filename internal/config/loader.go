@@ -1,0 +1,493 @@
+package config
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+var (
+	placeholderRe = regexp.MustCompile(`\{\{([A-Z0-9_]+)\}\}`)
+	nameRe        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+)
+
+// LoadOptions customizes how templates and remote refs are resolved.
+type LoadOptions struct {
+	// TemplateDirs maps template scheme names (e.g. "home") to local directories,
+	// overriding URLs declared under factory.yaml's templates map.
+	TemplateDirs map[string]string
+	// HTTPClient optionally overrides the client used for fetching remote templates.
+	HTTPClient *http.Client
+}
+
+// Load reads and validates a complete .agent-factory directory.
+func Load(factoryDir string, opts LoadOptions) (*LoadedFactory, error) {
+	absDir, err := filepath.Abs(factoryDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve factory dir: %w", err)
+	}
+
+	factoryPath := filepath.Join(absDir, "factory.yaml")
+	factory, err := loadYAML[Factory](factoryPath)
+	if err != nil {
+		return nil, fmt.Errorf("load %s: %w", factoryPath, err)
+	}
+	if err := validateFactory(factory); err != nil {
+		return nil, fmt.Errorf("invalid factory.yaml: %w", err)
+	}
+
+	declaredCreds := make(map[string]CredentialRef, len(factory.Credentials))
+	for _, c := range factory.Credentials {
+		if c.ID == "" {
+			return nil, fmt.Errorf("invalid factory.yaml: credential entry missing id")
+		}
+		declaredCreds[c.ID] = c
+	}
+
+	envs, err := loadEnvironments(filepath.Join(absDir, "environments"), declaredCreds)
+	if err != nil {
+		return nil, err
+	}
+
+	automations, err := loadAutomations(absDir, factory, envs, opts)
+	if err != nil {
+		return nil, err
+	}
+
+	return &LoadedFactory{
+		RootDir:      absDir,
+		Factory:      factory,
+		Environments: envs,
+		Automations:  automations,
+	}, nil
+}
+
+func loadYAML[T any](path string) (T, error) {
+	var out T
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return out, err
+	}
+	dec := yaml.NewDecoder(strings.NewReader(string(raw)))
+	dec.KnownFields(true)
+	if err := dec.Decode(&out); err != nil {
+		return out, err
+	}
+	return out, nil
+}
+
+func validateFactory(f Factory) error {
+	if f.APIVersion != APIVersion {
+		return fmt.Errorf("unsupported apiVersion %q (expected %q)", f.APIVersion, APIVersion)
+	}
+	if f.Kind != "Factory" {
+		return fmt.Errorf("unexpected kind %q (expected \"Factory\")", f.Kind)
+	}
+	if !nameRe.MatchString(f.Metadata.Name) {
+		return fmt.Errorf("metadata.name %q must match %s", f.Metadata.Name, nameRe.String())
+	}
+	if f.Provider.Type == "" {
+		return fmt.Errorf("provider.type is required")
+	}
+	switch f.Provider.Type {
+	case "gemini-triggers":
+	default:
+		return fmt.Errorf("unsupported provider.type %q (supported: gemini-triggers)", f.Provider.Type)
+	}
+	if f.Provider.Agent == "" {
+		return fmt.Errorf("provider.agent is required (e.g. antigravity-preview-09-2026)")
+	}
+	return nil
+}
+
+func loadEnvironments(dir string, declaredCreds map[string]CredentialRef) (map[string]Environment, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read environments dir %s: %w", dir, err)
+	}
+
+	envs := make(map[string]Environment)
+	for _, entry := range entries {
+		if entry.IsDir() || (!strings.HasSuffix(entry.Name(), ".yaml") && !strings.HasSuffix(entry.Name(), ".yml")) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		env, err := loadYAML[Environment](path)
+		if err != nil {
+			return nil, fmt.Errorf("load environment %s: %w", path, err)
+		}
+		if err := validateEnvironment(env, declaredCreds); err != nil {
+			return nil, fmt.Errorf("invalid environment %s: %w", path, err)
+		}
+		if _, dup := envs[env.Metadata.Name]; dup {
+			return nil, fmt.Errorf("duplicate environment name %q", env.Metadata.Name)
+		}
+		envs[env.Metadata.Name] = env
+	}
+	if len(envs) == 0 {
+		return nil, fmt.Errorf("no environment YAML files found in %s", dir)
+	}
+	return envs, nil
+}
+
+func validateEnvironment(e Environment, declaredCreds map[string]CredentialRef) error {
+	if e.APIVersion != APIVersion {
+		return fmt.Errorf("unsupported apiVersion %q (expected %q)", e.APIVersion, APIVersion)
+	}
+	if e.Kind != "Environment" {
+		return fmt.Errorf("unexpected kind %q (expected \"Environment\")", e.Kind)
+	}
+	if !nameRe.MatchString(e.Metadata.Name) {
+		return fmt.Errorf("metadata.name %q must match %s", e.Metadata.Name, nameRe.String())
+	}
+	if e.Sandbox.Type == "" {
+		return fmt.Errorf("sandbox.type is required (e.g. remote)")
+	}
+	for i, src := range e.Sandbox.Sources {
+		if src.Target == "" || src.Target == "/" {
+			return fmt.Errorf("sandbox.sources[%d].target must be a non-root path (got %q)", i, src.Target)
+		}
+		switch src.Type {
+		case "repository", "gcs":
+			if src.Source == "" {
+				return fmt.Errorf("sandbox.sources[%d].source is required for type %q", i, src.Type)
+			}
+		case "inline":
+			if src.Content == "" {
+				return fmt.Errorf("sandbox.sources[%d].content is required for type \"inline\"", i)
+			}
+		default:
+			return fmt.Errorf("sandbox.sources[%d].type %q unsupported (repository|gcs|inline)", i, src.Type)
+		}
+	}
+	if e.Sandbox.Network != nil {
+		for i, rule := range e.Sandbox.Network.Allowlist {
+			if rule.Domain == "" {
+				return fmt.Errorf("sandbox.network.allowlist[%d].domain is required", i)
+			}
+			if rule.Credential != "" {
+				if _, ok := declaredCreds[rule.Credential]; !ok {
+					return fmt.Errorf("sandbox.network.allowlist[%d] references undeclared credential %q (declare it in factory.yaml credentials)", i, rule.Credential)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func loadAutomations(
+	factoryDir string,
+	factory Factory,
+	envs map[string]Environment,
+	opts LoadOptions,
+) ([]ResolvedAutomation, error) {
+	dir := filepath.Join(factoryDir, "automations")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, fmt.Errorf("read automations dir %s: %w", dir, err)
+	}
+
+	var resolved []ResolvedAutomation
+	seen := make(map[string]bool)
+
+	for _, entry := range entries {
+		if entry.IsDir() || (!strings.HasSuffix(entry.Name(), ".yaml") && !strings.HasSuffix(entry.Name(), ".yml")) {
+			continue
+		}
+		path := filepath.Join(dir, entry.Name())
+		auto, err := loadYAML[Automation](path)
+		if err != nil {
+			return nil, fmt.Errorf("load automation %s: %w", path, err)
+		}
+		ra, err := resolveAutomation(factoryDir, path, factory, envs, auto, opts)
+		if err != nil {
+			return nil, fmt.Errorf("invalid automation %s: %w", path, err)
+		}
+		if seen[ra.Name] {
+			return nil, fmt.Errorf("duplicate automation name %q", ra.Name)
+		}
+		seen[ra.Name] = true
+		resolved = append(resolved, ra)
+	}
+
+	if len(resolved) == 0 {
+		return nil, fmt.Errorf("no automation YAML files found in %s", dir)
+	}
+
+	sort.Slice(resolved, func(i, j int) bool {
+		return resolved[i].Name < resolved[j].Name
+	})
+	return resolved, nil
+}
+
+func resolveAutomation(
+	factoryDir string,
+	autoPath string,
+	factory Factory,
+	envs map[string]Environment,
+	auto Automation,
+	opts LoadOptions,
+) (ResolvedAutomation, error) {
+	var zero ResolvedAutomation
+	if auto.APIVersion != APIVersion {
+		return zero, fmt.Errorf("unsupported apiVersion %q (expected %q)", auto.APIVersion, APIVersion)
+	}
+	if auto.Kind != "Automation" {
+		return zero, fmt.Errorf("unexpected kind %q (expected \"Automation\")", auto.Kind)
+	}
+	if !nameRe.MatchString(auto.Metadata.Name) {
+		return zero, fmt.Errorf("metadata.name %q must match %s", auto.Metadata.Name, nameRe.String())
+	}
+	if err := validateCron(auto.Schedule); err != nil {
+		return zero, fmt.Errorf("invalid schedule %q: %w", auto.Schedule, err)
+	}
+
+	enabled := true
+	if auto.Enabled != nil {
+		enabled = *auto.Enabled
+	}
+
+	tz := firstNonEmpty(auto.TimeZone, factory.Defaults.TimeZone)
+	if tz == "" {
+		return zero, fmt.Errorf("time_zone is required (set on automation or factory defaults)")
+	}
+	if _, err := time.LoadLocation(tz); err != nil {
+		return zero, fmt.Errorf("invalid IANA time_zone %q: %w", tz, err)
+	}
+
+	envName := firstNonEmpty(auto.Environment, factory.Defaults.Environment)
+	if envName == "" {
+		return zero, fmt.Errorf("environment is required (set on automation or factory defaults)")
+	}
+	env, ok := envs[envName]
+	if !ok {
+		return zero, fmt.Errorf("environment %q not found in environments/", envName)
+	}
+
+	model := firstNonEmpty(auto.Runtime.Model, factory.Defaults.Model)
+	if model == "" {
+		return zero, fmt.Errorf("runtime.model is required (set on automation or factory defaults)")
+	}
+
+	maxTokens := auto.Runtime.MaxTotalTokens
+	if maxTokens == 0 {
+		maxTokens = factory.Defaults.MaxTotalTokens
+	}
+	if maxTokens <= 0 {
+		return zero, fmt.Errorf("runtime.max_total_tokens must be > 0 (mandatory cost guardrail)")
+	}
+
+	timeout := auto.Runtime.ExecutionTimeoutSeconds
+	if timeout == 0 {
+		timeout = factory.Defaults.ExecutionTimeoutSeconds
+	}
+	if timeout <= 0 {
+		return zero, fmt.Errorf("runtime.execution_timeout_seconds must be > 0")
+	}
+
+	maxFailures := auto.Runtime.MaxConsecutiveFailures
+	if maxFailures == 0 {
+		maxFailures = factory.Defaults.MaxConsecutiveFailures
+	}
+	if maxFailures <= 0 {
+		return zero, fmt.Errorf("runtime.max_consecutive_failures must be > 0")
+	}
+
+	promptText, err := renderPrompt(factoryDir, filepath.Dir(autoPath), factory, auto.Prompt, opts)
+	if err != nil {
+		return zero, fmt.Errorf("prompt: %w", err)
+	}
+
+	sum := sha256.Sum256([]byte(promptText))
+	return ResolvedAutomation{
+		DisplayName:             fmt.Sprintf("%s/%s", factory.Metadata.Name, auto.Metadata.Name),
+		Name:                    auto.Metadata.Name,
+		Description:             auto.Metadata.Description,
+		Enabled:                 enabled,
+		Schedule:                strings.TrimSpace(auto.Schedule),
+		TimeZone:                tz,
+		Agent:                   factory.Provider.Agent,
+		Model:                   model,
+		MaxTotalTokens:          maxTokens,
+		ExecutionTimeoutSeconds: timeout,
+		MaxConsecutiveFailures:  maxFailures,
+		EnvironmentName:         envName,
+		Environment:             env,
+		RenderedPrompt:          promptText,
+		PromptSHA256:            hex.EncodeToString(sum[:]),
+	}, nil
+}
+
+func validateCron(expr string) error {
+	fields := strings.Fields(expr)
+	if len(fields) != 5 {
+		return fmt.Errorf("expected 5-field cron expression, got %d fields", len(fields))
+	}
+	return nil
+}
+
+func renderPrompt(
+	factoryDir string,
+	autoDir string,
+	factory Factory,
+	cfg PromptConfig,
+	opts LoadOptions,
+) (string, error) {
+	sourcesSet := 0
+	if cfg.Inline != "" {
+		sourcesSet++
+	}
+	if cfg.File != "" {
+		sourcesSet++
+	}
+	if cfg.Template != "" {
+		sourcesSet++
+	}
+	if sourcesSet != 1 {
+		return "", fmt.Errorf("specify exactly one of prompt.inline, prompt.file, or prompt.template")
+	}
+
+	var raw string
+	switch {
+	case cfg.Inline != "":
+		raw = cfg.Inline
+	case cfg.File != "":
+		text, err := readLocalFile(cfg.File, autoDir, factoryDir)
+		if err != nil {
+			return "", err
+		}
+		raw = text
+	case cfg.Template != "":
+		text, err := resolveTemplate(cfg.Template, factoryDir, factory.Templates, opts)
+		if err != nil {
+			return "", err
+		}
+		raw = text
+	}
+
+	if len(cfg.Vars) > 0 || placeholderRe.MatchString(raw) {
+		var missing []string
+		rendered := placeholderRe.ReplaceAllStringFunc(raw, func(match string) string {
+			sub := placeholderRe.FindStringSubmatch(match)
+			key := sub[1]
+			val, ok := cfg.Vars[key]
+			if !ok {
+				missing = append(missing, key)
+				return match
+			}
+			return val
+		})
+		if len(missing) > 0 {
+			sort.Strings(missing)
+			return "", fmt.Errorf("missing prompt.vars for placeholders: %s", strings.Join(missing, ", "))
+		}
+		raw = rendered
+	}
+
+	if strings.TrimSpace(raw) == "" {
+		return "", fmt.Errorf("rendered prompt is empty")
+	}
+	return raw, nil
+}
+
+func readLocalFile(ref string, dirs ...string) (string, error) {
+	if filepath.IsAbs(ref) {
+		b, err := os.ReadFile(ref)
+		if err != nil {
+			return "", fmt.Errorf("read %s: %w", ref, err)
+		}
+		return string(b), nil
+	}
+	for _, d := range dirs {
+		p := filepath.Join(d, ref)
+		if b, err := os.ReadFile(p); err == nil {
+			return string(b), nil
+		}
+	}
+	return "", fmt.Errorf("file %q not found under %v", ref, dirs)
+}
+
+func resolveTemplate(
+	ref string,
+	factoryDir string,
+	registry map[string]string,
+	opts LoadOptions,
+) (string, error) {
+	// Direct HTTPS URL
+	if strings.HasPrefix(ref, "https://") || strings.HasPrefix(ref, "http://") {
+		return fetchURL(ref, opts.HTTPClient)
+	}
+
+	// Named scheme like "home://prompts/implement-routine.template.md"
+	if idx := strings.Index(ref, "://"); idx > 0 {
+		scheme := ref[:idx]
+		rel := strings.TrimPrefix(ref[idx+3:], "/")
+		if localBase, ok := opts.TemplateDirs[scheme]; ok && localBase != "" {
+			full := filepath.Join(localBase, filepath.FromSlash(rel))
+			b, err := os.ReadFile(full)
+			if err != nil {
+				return "", fmt.Errorf("read local template override %s: %w", full, err)
+			}
+			return string(b), nil
+		}
+		base, ok := registry[scheme]
+		if !ok || base == "" {
+			return "", fmt.Errorf("template scheme %q not configured in factory.yaml templates or --template-dir", scheme)
+		}
+		if strings.HasPrefix(base, "https://") || strings.HasPrefix(base, "http://") {
+			url := strings.TrimRight(base, "/") + "/" + rel
+			return fetchURL(url, opts.HTTPClient)
+		}
+		basePath := base
+		if !filepath.IsAbs(basePath) {
+			basePath = filepath.Join(factoryDir, basePath)
+		}
+		full := filepath.Join(basePath, filepath.FromSlash(rel))
+		b, err := os.ReadFile(full)
+		if err != nil {
+			return "", fmt.Errorf("read template %s: %w", full, err)
+		}
+		return string(b), nil
+	}
+
+	// Plain relative/absolute file path
+	return readLocalFile(ref, factoryDir)
+}
+
+func fetchURL(url string, client *http.Client) (string, error) {
+	if client == nil {
+		client = &http.Client{Timeout: 30 * time.Second}
+	}
+	resp, err := client.Get(url)
+	if err != nil {
+		return "", fmt.Errorf("fetch template %s: %w", url, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return "", fmt.Errorf("fetch template %s: HTTP %d", url, resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return "", fmt.Errorf("read template %s: %w", url, err)
+	}
+	return string(body), nil
+}
+
+func firstNonEmpty(values ...string) string {
+	for _, v := range values {
+		if strings.TrimSpace(v) != "" {
+			return strings.TrimSpace(v)
+		}
+	}
+	return ""
+}

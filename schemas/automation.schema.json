@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json",
+  "title": "Agent Factory Automation (automations/*.yaml)",
+  "type": "object",
+  "required": ["apiVersion", "kind", "metadata", "schedule", "prompt"],
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": { "const": "agent-factory/v1" },
+    "kind": { "const": "Automation" },
+    "metadata": {
+      "type": "object",
+      "required": ["name"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+        "description": { "type": "string" }
+      }
+    },
+    "enabled": { "type": "boolean", "default": true },
+    "schedule": {
+      "type": "string",
+      "description": "Standard 5-field cron expression."
+    },
+    "time_zone": { "type": "string" },
+    "environment": { "type": "string" },
+    "runtime": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "model": { "type": "string" },
+        "max_total_tokens": { "type": "integer", "minimum": 1 },
+        "execution_timeout_seconds": { "type": "integer", "minimum": 1 },
+        "max_consecutive_failures": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "prompt": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "inline": { "type": "string" },
+        "file": { "type": "string" },
+        "template": { "type": "string" },
+        "vars": {
+          "type": "object",
+          "additionalProperties": { "type": "string" }
+        }
+      }
+    }
+  }
+}

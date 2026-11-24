@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/factory.schema.json
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: my-project
+  repo: owner/my-project
+  default_branch: main
+
+provider:
+  type: gemini-triggers
+  agent: antigravity-preview-09-2026
+
+defaults:
+  time_zone: America/Los_Angeles
+  model: gemini-3.8-flash
+  max_total_tokens: 400000
+  execution_timeout_seconds: 1200
+  max_consecutive_failures: 3
+  environment: default
+
+credentials:
+  - id: github-my-project-pat
+    type: bearer_token
+    description: Fine-grained GitHub PAT scoped to owner/my-project (Contents, Issues, PRs R/W)

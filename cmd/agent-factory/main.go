@@ -1,0 +1,440 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/snackpackgames/agent-factory/internal/config"
+	"github.com/snackpackgames/agent-factory/internal/gemini"
+	"github.com/snackpackgames/agent-factory/internal/reconcile"
+)
+
+var version = "0.1.0-dev"
+
+type kvFlags map[string]string
+
+func (k kvFlags) String() string {
+	var parts []string
+	for key, val := range k {
+		parts = append(parts, fmt.Sprintf("%s=%s", key, val))
+	}
+	return strings.Join(parts, ",")
+}
+
+func (k kvFlags) Set(s string) error {
+	parts := strings.SplitN(s, "=", 2)
+	if len(parts) != 2 || strings.TrimSpace(parts[0]) == "" || strings.TrimSpace(parts[1]) == "" {
+		return fmt.Errorf("expected name=path, got %q", s)
+	}
+	k[strings.TrimSpace(parts[0])] = strings.TrimSpace(parts[1])
+	return nil
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		printUsage()
+		os.Exit(2)
+	}
+
+	cmd := os.Args[1]
+	args := os.Args[2:]
+
+	var err error
+	switch cmd {
+	case "validate":
+		err = runValidate(args)
+	case "plan":
+		err = runPlan(args)
+	case "apply":
+		err = runApply(args)
+	case "run":
+		err = runTriggerNow(args)
+	case "status":
+		err = runStatus(args)
+	case "credentials":
+		err = runCredentials(args)
+	case "version", "-v", "--version":
+		fmt.Printf("agent-factory %s\n", version)
+		return
+	case "help", "-h", "--help":
+		printUsage()
+		return
+	default:
+		fmt.Fprintf(os.Stderr, "Unknown command: %s\n\n", cmd)
+		printUsage()
+		os.Exit(2)
+	}
+
+	if err != nil {
+		var exitErr *exitCodeError
+		if errors.As(err, &exitErr) {
+			if exitErr.msg != "" {
+				fmt.Fprintln(os.Stderr, exitErr.msg)
+			}
+			os.Exit(exitErr.code)
+		}
+		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
+		os.Exit(1)
+	}
+}
+
+type exitCodeError struct {
+	code int
+	msg  string
+}
+
+func (e *exitCodeError) Error() string { return e.msg }
+
+func printUsage() {
+	fmt.Print(`agent-factory — Declarative YAML reconciler for Gemini API Antigravity Triggers
+
+Usage:
+  agent-factory <command> [flags]
+
+Commands:
+  validate       Validate .agent-factory/ YAML files and render templates offline
+  plan           Diff .agent-factory/ YAML against live Gemini Triggers (no changes)
+  apply          Reconcile live Gemini Triggers to match .agent-factory/ YAML
+  run            Trigger a single automation immediately by name
+  status         Show live status, next run, and recent executions for this factory
+  credentials    Manage write-only Gemini API credentials (list, create, rotate, delete)
+  version        Print CLI version
+
+Environment:
+  GEMINI_API_KEY       Required for plan, apply, run, status, and credentials
+  GEMINI_API_BASE_URL  Optional override for Gemini API base URL
+`)
+}
+
+func newClientFromEnv() (*gemini.Client, error) {
+	key := strings.TrimSpace(os.Getenv("GEMINI_API_KEY"))
+	if key == "" {
+		return nil, fmt.Errorf("GEMINI_API_KEY environment variable is required")
+	}
+	c := gemini.NewClient(key)
+	if base := strings.TrimSpace(os.Getenv("GEMINI_API_BASE_URL")); base != "" {
+		c.BaseURL = base
+	}
+	return c, nil
+}
+
+func runValidate(args []string) error {
+	fs := flag.NewFlagSet("validate", flag.ExitOnError)
+	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
+	asJSON := fs.Bool("json", false, "Print compiled trigger payloads as JSON")
+	tplDirs := kvFlags{}
+	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (repeatable: name=/abs/path)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	if err != nil {
+		return err
+	}
+
+	if *asJSON {
+		var triggers []gemini.Trigger
+		for _, a := range loaded.Automations {
+			triggers = append(triggers, reconcile.BuildDesiredTrigger(a))
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(triggers)
+	}
+
+	fmt.Printf("Valid factory: %s (%d environment(s), %d automation(s), %d credential ref(s))\n",
+		loaded.Factory.Metadata.Name,
+		len(loaded.Environments),
+		len(loaded.Automations),
+		len(loaded.Factory.Credentials),
+	)
+	for _, a := range loaded.Automations {
+		state := "active"
+		if !a.Enabled {
+			state = "paused"
+		}
+		fmt.Printf("  - %-28s schedule=%q (%s) model=%s max_tokens=%d state=%s prompt_sha=%s\n",
+			a.DisplayName, a.Schedule, a.TimeZone, a.Model, a.MaxTotalTokens, state, a.PromptSHA256[:8])
+	}
+	return nil
+}
+
+func runPlan(args []string) error {
+	fs := flag.NewFlagSet("plan", flag.ExitOnError)
+	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
+	prune := fs.Bool("prune", false, "Plan deletion of orphaned triggers owned by this factory")
+	markdown := fs.Bool("markdown", false, "Format plan output as GitHub-flavored Markdown")
+	detailedExit := fs.Bool("detailed-exitcode", false, "Exit with code 2 when drift/changes are detected")
+	tplDirs := kvFlags{}
+	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	if err != nil {
+		return err
+	}
+	client, err := newClientFromEnv()
+	if err != nil {
+		return err
+	}
+
+	ctx := context.Background()
+	liveTriggers, err := client.ListTriggers(ctx)
+	if err != nil {
+		return fmt.Errorf("list triggers: %w", err)
+	}
+	liveCreds, err := client.ListCredentials(ctx)
+	if err != nil {
+		return fmt.Errorf("list credentials: %w", err)
+	}
+
+	plan := reconcile.ComputePlan(loaded, liveTriggers, liveCreds, *prune)
+	if *markdown {
+		fmt.Print(reconcile.FormatPlanMarkdown(plan))
+	} else {
+		fmt.Print(reconcile.FormatPlanText(plan))
+	}
+
+	if *detailedExit && (plan.HasChanges() || len(plan.MissingCredentials) > 0) {
+		return &exitCodeError{code: 2}
+	}
+	return nil
+}
+
+func runApply(args []string) error {
+	fs := flag.NewFlagSet("apply", flag.ExitOnError)
+	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
+	prune := fs.Bool("prune", false, "Delete orphaned triggers owned by this factory")
+	tplDirs := kvFlags{}
+	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	if err != nil {
+		return err
+	}
+	client, err := newClientFromEnv()
+	if err != nil {
+		return err
+	}
+
+	ctx := context.Background()
+	liveTriggers, err := client.ListTriggers(ctx)
+	if err != nil {
+		return fmt.Errorf("list triggers: %w", err)
+	}
+	liveCreds, err := client.ListCredentials(ctx)
+	if err != nil {
+		return fmt.Errorf("list credentials: %w", err)
+	}
+
+	plan := reconcile.ComputePlan(loaded, liveTriggers, liveCreds, *prune)
+	fmt.Print(reconcile.FormatPlanText(plan))
+
+	if !plan.HasChanges() && len(plan.MissingCredentials) == 0 {
+		fmt.Println("\nNo changes to apply.")
+		return nil
+	}
+
+	lines, err := reconcile.Apply(ctx, client, plan)
+	fmt.Println("\nApply results:")
+	for _, line := range lines {
+		fmt.Println(" ", line)
+	}
+	return err
+}
+
+func runTriggerNow(args []string) error {
+	fs := flag.NewFlagSet("run", flag.ExitOnError)
+	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
+	tplDirs := kvFlags{}
+	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: agent-factory run [--dir .agent-factory] <automation-name>")
+	}
+	targetName := fs.Arg(0)
+
+	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	if err != nil {
+		return err
+	}
+	client, err := newClientFromEnv()
+	if err != nil {
+		return err
+	}
+
+	wantDisplayName := targetName
+	if !strings.Contains(wantDisplayName, "/") {
+		wantDisplayName = loaded.Factory.Metadata.Name + "/" + targetName
+	}
+
+	ctx := context.Background()
+	liveTriggers, err := client.ListTriggers(ctx)
+	if err != nil {
+		return fmt.Errorf("list triggers: %w", err)
+	}
+	for _, t := range liveTriggers {
+		if t.DisplayName == wantDisplayName {
+			exec, err := client.RunTrigger(ctx, t.ID)
+			if err != nil {
+				return fmt.Errorf("run trigger %s (%s): %w", t.DisplayName, t.ID, err)
+			}
+			enc := json.NewEncoder(os.Stdout)
+			enc.SetIndent("", "  ")
+			return enc.Encode(exec)
+		}
+	}
+	return fmt.Errorf("live trigger %q not found (run `agent-factory apply` first)", wantDisplayName)
+}
+
+func runStatus(args []string) error {
+	fs := flag.NewFlagSet("status", flag.ExitOnError)
+	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
+	tplDirs := kvFlags{}
+	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	if err != nil {
+		return err
+	}
+	client, err := newClientFromEnv()
+	if err != nil {
+		return err
+	}
+
+	ctx := context.Background()
+	liveTriggers, err := client.ListTriggers(ctx)
+	if err != nil {
+		return fmt.Errorf("list triggers: %w", err)
+	}
+
+	prefix := loaded.Factory.Metadata.Name + "/"
+	found := 0
+	for _, t := range liveTriggers {
+		if !strings.HasPrefix(t.DisplayName, prefix) {
+			continue
+		}
+		found++
+		fmt.Printf("%s  id=%s  status=%s  schedule=%q (%s)  next=%s  failures=%d\n",
+			t.DisplayName, t.ID, t.Status, t.Schedule, t.TimeZone, t.NextRunTime, t.ConsecutiveFailureCount)
+		execs, err := client.ListTriggerExecutions(ctx, t.ID)
+		if err == nil && len(execs) > 0 {
+			last := execs[0]
+			fmt.Printf("  latest execution: status=%s start=%s interaction=%s env=%s\n",
+				last.Status, last.StartTime, last.InteractionID, last.EnvironmentID)
+		}
+	}
+	if found == 0 {
+		fmt.Printf("No live triggers found for factory %q.\n", loaded.Factory.Metadata.Name)
+	}
+	return nil
+}
+
+func runCredentials(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: agent-factory credentials <list|create|rotate|delete> [flags]")
+	}
+	sub := args[0]
+	rest := args[1:]
+
+	client, err := newClientFromEnv()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+
+	switch sub {
+	case "list":
+		creds, err := client.ListCredentials(ctx)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(creds)
+
+	case "create":
+		fs := flag.NewFlagSet("credentials create", flag.ExitOnError)
+		id := fs.String("id", "", "Credential ID (e.g. github-ansible-pat)")
+		credType := fs.String("type", "bearer_token", "Credential type (bearer_token)")
+		tokenEnv := fs.String("token-env", "GITHUB_TOKEN", "Env var holding the secret token")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if *id == "" {
+			return fmt.Errorf("--id is required")
+		}
+		token := strings.TrimSpace(os.Getenv(*tokenEnv))
+		if token == "" {
+			return fmt.Errorf("environment variable %s is empty", *tokenEnv)
+		}
+		out, err := client.CreateCredential(ctx, gemini.Credential{
+			ID:    *id,
+			Type:  *credType,
+			Token: token,
+		})
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+
+	case "rotate":
+		fs := flag.NewFlagSet("credentials rotate", flag.ExitOnError)
+		id := fs.String("id", "", "Credential ID to rotate")
+		credType := fs.String("type", "bearer_token", "Credential type")
+		tokenEnv := fs.String("token-env", "GITHUB_TOKEN", "Env var holding the new secret token")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if *id == "" {
+			return fmt.Errorf("--id is required")
+		}
+		token := strings.TrimSpace(os.Getenv(*tokenEnv))
+		if token == "" {
+			return fmt.Errorf("environment variable %s is empty", *tokenEnv)
+		}
+		out, err := client.RotateCredential(ctx, *id, *credType, token)
+		if err != nil {
+			return err
+		}
+		enc := json.NewEncoder(os.Stdout)
+		enc.SetIndent("", "  ")
+		return enc.Encode(out)
+
+	case "delete":
+		fs := flag.NewFlagSet("credentials delete", flag.ExitOnError)
+		id := fs.String("id", "", "Credential ID to delete")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		if *id == "" {
+			return fmt.Errorf("--id is required")
+		}
+		if err := client.DeleteCredential(ctx, *id); err != nil {
+			return err
+		}
+		fmt.Printf("Deleted credential %s\n", *id)
+		return nil
+
+	default:
+		return fmt.Errorf("unknown credentials subcommand %q (expected list|create|rotate|delete)", sub)
+	}
+}
