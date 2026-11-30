@@ -100,6 +100,9 @@ runs:
           status)
             "$BIN" status --dir "${INPUT_DIR}"
             ;;
+          doctor)
+            "$BIN" doctor --dir "${INPUT_DIR}"
+            ;;
           *)
             echo "Unknown command: ${INPUT_COMMAND}" >&2
             exit 2
