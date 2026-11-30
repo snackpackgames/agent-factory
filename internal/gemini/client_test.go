@@ -61,3 +61,95 @@ func TestClientCRUD(t *testing.T) {
 		t.Fatalf("CreateCredential: %+v, err=%v", cred, err)
 	}
 }
+
+func TestTriggerWireDecoding(t *testing.T) {
+	cases := []struct {
+		name      string
+		raw       string
+		wantEnv   map[string]string
+		wantInput string
+	}{
+		{
+			name: "env as array of name/value objects and input as string",
+			raw: `{
+				"id": "trg-1",
+				"display_name": "ansible/implement",
+				"interaction": {
+					"agent": "antigravity-preview-09-2026",
+					"input": "hello world",
+					"environment": {
+						"type": "remote",
+						"env": [
+							{"name": "GIT_AUTHOR_NAME", "value": "Ansible Nightly Agent"},
+							{"key": "GIT_AUTHOR_EMAIL", "value": "ansible@example.com"}
+						]
+					}
+				}
+			}`,
+			wantEnv: map[string]string{
+				"GIT_AUTHOR_NAME":  "Ansible Nightly Agent",
+				"GIT_AUTHOR_EMAIL": "ansible@example.com",
+			},
+			wantInput: "hello world",
+		},
+		{
+			name: "env as array of KEY=VAL strings",
+			raw: `{
+				"id": "trg-2",
+				"interaction": {
+					"input": [{"type": "text", "text": "prompt body"}],
+					"environment": {
+						"type": "remote",
+						"env": ["FOO=bar=baz", "EMPTY="]
+					}
+				}
+			}`,
+			wantEnv: map[string]string{
+				"FOO":   "bar=baz",
+				"EMPTY": "",
+			},
+			wantInput: "prompt body",
+		},
+		{
+			name: "env as object with string and EnvVar object values",
+			raw: `{
+				"id": "trg-3",
+				"interaction": {
+					"input": {"type": "text", "text": "single part"},
+					"environment": {
+						"type": "remote",
+						"env": {
+							"PLAIN": "123",
+							"WRAPPED": {"value": "abc"}
+						}
+					}
+				}
+			}`,
+			wantEnv: map[string]string{
+				"PLAIN":   "123",
+				"WRAPPED": "abc",
+			},
+			wantInput: "single part",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var got Trigger
+			if err := json.Unmarshal([]byte(tc.raw), &got); err != nil {
+				t.Fatalf("unmarshal failed: %v", err)
+			}
+			if len(got.Interaction.Input) != 1 || got.Interaction.Input[0].Text != tc.wantInput {
+				t.Fatalf("input = %+v, want %q", got.Interaction.Input, tc.wantInput)
+			}
+			if len(got.Interaction.Environment.Env) != len(tc.wantEnv) {
+				t.Fatalf("env = %+v, want %+v", got.Interaction.Environment.Env, tc.wantEnv)
+			}
+			for k, want := range tc.wantEnv {
+				if got.Interaction.Environment.Env[k] != want {
+					t.Errorf("env[%q] = %q, want %q", k, got.Interaction.Environment.Env[k], want)
+				}
+			}
+		})
+	}
+}

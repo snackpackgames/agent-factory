@@ -49,7 +49,7 @@ type Trigger struct {
 type InteractionRequest struct {
 	Agent       string          `json:"agent"`
 	AgentConfig AgentConfig     `json:"agent_config"`
-	Input       []InputPart     `json:"input"`
+	Input       InputParts      `json:"input"`
 	Environment EnvironmentSpec `json:"environment"`
 }
 
@@ -64,10 +64,157 @@ type InputPart struct {
 	Text string `json:"text"`
 }
 
+// InputParts marshals as []InputPart and unmarshals from either []InputPart,
+// a single InputPart object, or a plain JSON string.
+type InputParts []InputPart
+
+func (p InputParts) MarshalJSON() ([]byte, error) {
+	return json.Marshal([]InputPart(p))
+}
+
+func (p *InputParts) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*p = nil
+		return nil
+	}
+	switch trimmed[0] {
+	case '"':
+		var s string
+		if err := json.Unmarshal(trimmed, &s); err != nil {
+			return err
+		}
+		*p = InputParts{{Type: "text", Text: s}}
+		return nil
+	case '{':
+		var one InputPart
+		if err := json.Unmarshal(trimmed, &one); err != nil {
+			return err
+		}
+		*p = InputParts{one}
+		return nil
+	default:
+		var list []InputPart
+		if err := json.Unmarshal(trimmed, &list); err != nil {
+			return err
+		}
+		*p = InputParts(list)
+		return nil
+	}
+}
+
+// EnvMap marshals as a plain JSON object (map[string]string) and unmarshals
+// from any representation returned by Gemini API:
+//   - {"KEY": "VAL"}
+//   - {"KEY": {"value": "VAL"}} or {"KEY": {"credential": "ID"}}
+//   - [{"name": "KEY", "value": "VAL"}] / [{"key": "KEY", "value": "VAL"}]
+//   - ["KEY=VAL"]
+type EnvMap map[string]string
+
+func (m EnvMap) MarshalJSON() ([]byte, error) {
+	return json.Marshal(map[string]string(m))
+}
+
+func (m *EnvMap) UnmarshalJSON(data []byte) error {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		*m = nil
+		return nil
+	}
+
+	out := make(map[string]string)
+	switch trimmed[0] {
+	case '{':
+		var raw map[string]json.RawMessage
+		if err := json.Unmarshal(trimmed, &raw); err != nil {
+			return err
+		}
+		for k, v := range raw {
+			vt := bytes.TrimSpace(v)
+			if len(vt) == 0 || bytes.Equal(vt, []byte("null")) {
+				continue
+			}
+			if vt[0] == '"' {
+				var s string
+				if err := json.Unmarshal(vt, &s); err != nil {
+					return err
+				}
+				out[k] = s
+				continue
+			}
+			var obj struct {
+				Value      string `json:"value"`
+				Credential string `json:"credential"`
+			}
+			if err := json.Unmarshal(vt, &obj); err != nil {
+				return err
+			}
+			if obj.Value != "" {
+				out[k] = obj.Value
+			} else if obj.Credential != "" {
+				out[k] = obj.Credential
+			}
+		}
+	case '[':
+		var items []json.RawMessage
+		if err := json.Unmarshal(trimmed, &items); err != nil {
+			return err
+		}
+		for _, item := range items {
+			it := bytes.TrimSpace(item)
+			if len(it) == 0 || bytes.Equal(it, []byte("null")) {
+				continue
+			}
+			if it[0] == '"' {
+				var s string
+				if err := json.Unmarshal(it, &s); err != nil {
+					return err
+				}
+				if k, v, ok := strings.Cut(s, "="); ok && k != "" {
+					out[k] = v
+				}
+				continue
+			}
+			var kv struct {
+				Name       string `json:"name"`
+				Key        string `json:"key"`
+				Value      string `json:"value"`
+				Credential string `json:"credential"`
+			}
+			if err := json.Unmarshal(it, &kv); err != nil {
+				return err
+			}
+			k := kv.Name
+			if k == "" {
+				k = kv.Key
+			}
+			if k == "" {
+				continue
+			}
+			if kv.Value != "" {
+				out[k] = kv.Value
+			} else if kv.Credential != "" {
+				out[k] = kv.Credential
+			} else {
+				out[k] = ""
+			}
+		}
+	default:
+		return fmt.Errorf("unexpected JSON for env: %s", string(trimmed))
+	}
+
+	if len(out) == 0 {
+		*m = nil
+		return nil
+	}
+	*m = EnvMap(out)
+	return nil
+}
+
 type EnvironmentSpec struct {
 	Type    string                `json:"type"`
 	Sources []config.SourceMount  `json:"sources,omitempty"`
-	Env     map[string]string     `json:"env,omitempty"`
+	Env     EnvMap                `json:"env,omitempty"`
 	Network *config.NetworkConfig `json:"network,omitempty"`
 }
 

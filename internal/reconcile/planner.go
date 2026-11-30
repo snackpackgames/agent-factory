@@ -72,7 +72,7 @@ func BuildDesiredTrigger(a config.ResolvedAutomation) gemini.Trigger {
 				Model:          a.Model,
 				MaxTotalTokens: strconv.FormatInt(a.MaxTotalTokens, 10),
 			},
-			Input: []gemini.InputPart{
+			Input: gemini.InputParts{
 				{
 					Type: "text",
 					Text: a.RenderedPrompt,
@@ -81,7 +81,7 @@ func BuildDesiredTrigger(a config.ResolvedAutomation) gemini.Trigger {
 			Environment: gemini.EnvironmentSpec{
 				Type:    a.Environment.Sandbox.Type,
 				Sources: a.Environment.Sandbox.Sources,
-				Env:     a.Environment.Sandbox.Env,
+				Env:     gemini.EnvMap(a.Environment.Sandbox.Env),
 				Network: a.Environment.Sandbox.Network,
 			},
 		},
@@ -256,6 +256,10 @@ func canonicalJSON(v any) string {
 	return string(b)
 }
 
+func isStatusOnlyChange(changes []string) bool {
+	return len(changes) == 1 && strings.HasPrefix(changes[0], "status:")
+}
+
 // TriggerAPI abstracts the Gemini client methods needed by Apply for easy testing.
 type TriggerAPI interface {
 	CreateTrigger(ctx context.Context, t gemini.Trigger) (gemini.Trigger, error)
@@ -294,19 +298,34 @@ func Apply(ctx context.Context, api TriggerAPI, plan Plan) ([]string, error) {
 			}
 
 		case ActionUpdate:
-			patch := map[string]any{
-				"display_name":              act.Desired.DisplayName,
-				"schedule":                  act.Desired.Schedule,
-				"time_zone":                 act.Desired.TimeZone,
-				"status":                    act.Desired.Status,
-				"max_consecutive_failures":  act.Desired.MaxConsecutiveFailures,
-				"execution_timeout_seconds": act.Desired.ExecutionTimeoutSeconds,
-				"interaction":               act.Desired.Interaction,
+			if isStatusOnlyChange(act.Changes) {
+				if _, err := api.UpdateTrigger(ctx, act.TriggerID, map[string]any{"status": act.Desired.Status}); err != nil {
+					return logLines, fmt.Errorf("update trigger status %s (%s): %w", act.DisplayName, act.TriggerID, err)
+				}
+				logLines = append(logLines, fmt.Sprintf("~ updated %s (id=%s, status=%s)", act.DisplayName, act.TriggerID, act.Desired.Status))
+				continue
 			}
-			if _, err := api.UpdateTrigger(ctx, act.TriggerID, patch); err != nil {
-				return logLines, fmt.Errorf("update trigger %s (%s): %w", act.DisplayName, act.TriggerID, err)
+
+			// Gemini Triggers PATCH only supports mutable metadata (display_name, status).
+			// Changes to schedule, model, prompt, timeout, or sandbox require replace (delete + create).
+			if err := api.DeleteTrigger(ctx, act.TriggerID); err != nil {
+				return logLines, fmt.Errorf("replace trigger %s (delete %s): %w", act.DisplayName, act.TriggerID, err)
 			}
-			logLines = append(logLines, fmt.Sprintf("~ updated %s (id=%s)", act.DisplayName, act.TriggerID))
+			req := *act.Desired
+			wantPaused := req.Status == "paused"
+			req.Status = ""
+			created, err := api.CreateTrigger(ctx, req)
+			if err != nil {
+				return logLines, fmt.Errorf("replace trigger %s (recreate): %w", act.DisplayName, err)
+			}
+			if wantPaused && created.ID != "" {
+				if _, err := api.UpdateTrigger(ctx, created.ID, map[string]any{"status": "paused"}); err != nil {
+					return logLines, fmt.Errorf("pause replaced trigger %s (%s): %w", act.DisplayName, created.ID, err)
+				}
+				logLines = append(logLines, fmt.Sprintf("~ replaced %s (old=%s, new=%s, paused)", act.DisplayName, act.TriggerID, created.ID))
+			} else {
+				logLines = append(logLines, fmt.Sprintf("~ replaced %s (old=%s, new=%s, active)", act.DisplayName, act.TriggerID, created.ID))
+			}
 
 		case ActionDelete:
 			if err := api.DeleteTrigger(ctx, act.TriggerID); err != nil {
