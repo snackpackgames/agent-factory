@@ -44,7 +44,7 @@ defaults:
   time_zone: America/Los_Angeles
   model: gemini-3.8-flash
   max_total_tokens: 500000
-  execution_timeout_seconds: 1800
+  execution_timeout_seconds: 600
   max_consecutive_failures: 3
   environment: default
 templates:
@@ -229,5 +229,49 @@ prompt:
 	_, err := Load(dir, LoadOptions{})
 	if err == nil || !strings.Contains(err.Error(), "MISSING_VAR") {
 		t.Fatalf("expected missing placeholder error, got: %v", err)
+	}
+}
+
+func TestLoadRejectsTimeoutOver600(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "factory.yaml"), `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: demo
+  repo: owner/demo
+  default_branch: main
+provider:
+  type: gemini-triggers
+  agent: antigravity-preview-09-2026
+defaults:
+  time_zone: UTC
+  model: gemini-3.8-flash
+  max_total_tokens: 100000
+  execution_timeout_seconds: 1200
+  max_consecutive_failures: 3
+  environment: default
+`)
+	writeFile(t, filepath.Join(dir, "environments/default.yaml"), `
+apiVersion: agent-factory/v1
+kind: Environment
+metadata:
+  name: default
+sandbox:
+  type: remote
+`)
+	writeFile(t, filepath.Join(dir, "automations/a.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: nightly
+schedule: "0 2 * * *"
+prompt:
+  inline: "Check issues"
+`)
+
+	_, err := Load(dir, LoadOptions{})
+	if err == nil || !strings.Contains(err.Error(), "between 1 and 600") {
+		t.Fatalf("expected 600s timeout cap error, got: %v", err)
 	}
 }

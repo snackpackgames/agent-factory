@@ -162,3 +162,33 @@ func TestApplyBlocksWhenCredentialMissing(t *testing.T) {
 		t.Fatalf("expected missing credential error, got: %v", err)
 	}
 }
+
+func TestApplyStatusOnlyPatchVsImmutableReplace(t *testing.T) {
+	loaded := sampleFactory()
+
+	// 1. ansible/implement exists live as active, but YAML wants paused -> status-only PATCH, no delete/create.
+	liveImpl := BuildDesiredTrigger(loaded.Automations[0])
+	liveImpl.ID = "trg-impl-1"
+	liveImpl.Status = "active"
+
+	// 2. ansible/wayfinding exists live with an old schedule -> immutable change -> delete + recreate.
+	liveWF := BuildDesiredTrigger(loaded.Automations[1])
+	liveWF.ID = "trg-wf-1"
+	liveWF.Schedule = "0 0 * * *"
+
+	plan := ComputePlan(loaded, []gemini.Trigger{liveImpl, liveWF}, []gemini.Credential{{ID: "github-ansible-pat"}}, false)
+	api := &fakeAPI{}
+	if _, err := Apply(context.Background(), api, plan); err != nil {
+		t.Fatalf("Apply failed: %v", err)
+	}
+
+	if patch := api.updated["trg-impl-1"]; len(patch) != 1 || patch["status"] != "paused" {
+		t.Errorf("expected status-only PATCH for trg-impl-1, got %+v", patch)
+	}
+	if len(api.deleted) != 1 || api.deleted[0] != "trg-wf-1" {
+		t.Errorf("expected immutable change on trg-wf-1 to delete old trigger, got deleted=%v", api.deleted)
+	}
+	if len(api.created) != 1 || api.created[0].DisplayName != "ansible/wayfinding" {
+		t.Errorf("expected immutable change on trg-wf-1 to recreate trigger, got created=%+v", api.created)
+	}
+}

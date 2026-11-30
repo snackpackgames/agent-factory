@@ -291,8 +291,8 @@ func resolveAutomation(
 	if timeout == 0 {
 		timeout = factory.Defaults.ExecutionTimeoutSeconds
 	}
-	if timeout <= 0 {
-		return zero, fmt.Errorf("runtime.execution_timeout_seconds must be > 0")
+	if timeout <= 0 || timeout > 600 {
+		return zero, fmt.Errorf("runtime.execution_timeout_seconds must be between 1 and 600 (got %d)", timeout)
 	}
 
 	maxFailures := auto.Runtime.MaxConsecutiveFailures

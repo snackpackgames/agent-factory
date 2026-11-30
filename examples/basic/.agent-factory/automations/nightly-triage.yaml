@@ -12,7 +12,7 @@ environment: default
 runtime:
   model: gemini-3.5-flash-lite
   max_total_tokens: 250000
-  execution_timeout_seconds: 900
+  execution_timeout_seconds: 600
 
 prompt:
   inline: |
