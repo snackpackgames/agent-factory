@@ -56,6 +56,8 @@ func main() {
 		err = runTriggerNow(args)
 	case "status":
 		err = runStatus(args)
+	case "doctor":
+		err = runDoctor(args)
 	case "credentials":
 		err = runCredentials(args)
 	case "version", "-v", "--version":
@@ -102,11 +104,12 @@ Commands:
   apply          Reconcile live Gemini Triggers to match .agent-factory/ YAML
   run            Trigger a single automation immediately by name
   status         Show live status, next run, and recent executions for this factory
+  doctor         Inspect stored credentials, raw trigger schema, and run minimal interaction probes
   credentials    Manage write-only Gemini API credentials (list, create, rotate, delete)
   version        Print CLI version
 
 Environment:
-  GEMINI_API_KEY       Required for plan, apply, run, status, and credentials
+  GEMINI_API_KEY       Required for plan, apply, run, status, doctor, and credentials
   GEMINI_API_BASE_URL  Optional override for Gemini API base URL
 `)
 }
@@ -336,12 +339,131 @@ func runStatus(args []string) error {
 		execs, err := client.ListTriggerExecutions(ctx, t.ID)
 		if err == nil && len(execs) > 0 {
 			last := execs[0]
-			fmt.Printf("  latest execution: status=%s start=%s interaction=%s env=%s\n",
-				last.Status, last.StartTime, last.InteractionID, last.EnvironmentID)
+			fmt.Printf("  latest execution: id=%s status=%s start=%s end=%s interaction=%s env=%s\n",
+				last.ID, last.Status, last.StartTime, last.EndTime, last.InteractionID, last.EnvironmentID)
+			if last.Error != "" {
+				fmt.Printf("  error: %s\n", last.Error)
+			}
+			if last.InteractionID != "" {
+				if inter, ierr := client.GetInteraction(ctx, last.InteractionID); ierr == nil && inter.Usage != nil {
+					fmt.Printf("  usage: input=%d cached=%d output=%d thought=%d total=%d\n",
+						inter.Usage.TotalInputTokens, inter.Usage.TotalCachedTokens,
+						inter.Usage.TotalOutputTokens, inter.Usage.TotalThoughtTokens, inter.Usage.TotalTokens)
+				}
+			}
 		}
 	}
 	if found == 0 {
 		fmt.Printf("No live triggers found for factory %q.\n", loaded.Factory.Metadata.Name)
+	}
+	return nil
+}
+
+func runDoctor(args []string) error {
+	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
+	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
+	tplDirs := kvFlags{}
+	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+
+	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	if err != nil {
+		return err
+	}
+	client, err := newClientFromEnv()
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+
+	fmt.Println("=== 1. Credentials ===")
+	creds, err := client.ListCredentials(ctx)
+	if err != nil {
+		fmt.Printf("FAIL list credentials: %v\n", err)
+	} else {
+		for _, c := range creds {
+			fmt.Printf("  - id=%s type=%s status=%s\n", c.ID, c.Type, c.Status)
+		}
+	}
+
+	fmt.Println("\n=== 2. Stored Trigger Schema (GET /v1beta/triggers/{id}) ===")
+	liveTriggers, err := client.ListTriggers(ctx)
+	if err != nil {
+		fmt.Printf("FAIL list triggers: %v\n", err)
+	} else {
+		prefix := loaded.Factory.Metadata.Name + "/"
+		for _, t := range liveTriggers {
+			if !strings.HasPrefix(t.DisplayName, prefix) {
+				continue
+			}
+			raw, gerr := client.GetTriggerRaw(ctx, t.ID)
+			if gerr != nil {
+				fmt.Printf("FAIL get trigger %s: %v\n", t.DisplayName, gerr)
+				continue
+			}
+			// Truncate long prompt strings for readable logs
+			if inter, ok := raw["interaction"].(map[string]any); ok {
+				if inp, ok := inter["input"].(string); ok && len(inp) > 120 {
+					inter["input"] = fmt.Sprintf("<string len=%d>", len(inp))
+				} else if parts, ok := inter["input"].([]any); ok {
+					inter["input"] = fmt.Sprintf("<array len=%d>", len(parts))
+				}
+			}
+			b, _ := json.MarshalIndent(raw, "", "  ")
+			fmt.Printf("Trigger %s:\n%s\n", t.DisplayName, string(b))
+			break
+		}
+	}
+
+	agent := loaded.Factory.Provider.Agent
+	model := "gemini-3.5-flash-lite"
+
+	runProbe := func(label string, env map[string]any) bool {
+		fmt.Printf("\n=== Probe: %s ===\n", label)
+		payload := map[string]any{
+			"agent": agent,
+			"agent_config": map[string]any{
+				"type":             "antigravity",
+				"model":            model,
+				"max_total_tokens": "20000",
+			},
+			"input":       "Reply with exactly OK.",
+			"environment": env,
+		}
+		resp, perr := client.CreateInteraction(ctx, payload)
+		if perr != nil {
+			fmt.Printf("FAIL: %v\n", perr)
+			return false
+		}
+		b, _ := json.MarshalIndent(resp, "", "  ")
+		fmt.Printf("OK:\n%s\n", string(b))
+		return true
+	}
+
+	okBare := runProbe("3a. Bare remote sandbox (no sources, no credentials)", map[string]any{
+		"type": "remote",
+	})
+	if !okBare {
+		return nil
+	}
+
+	defEnv, hasDef := loaded.Environments[loaded.Factory.Defaults.Environment]
+	if !hasDef {
+		return nil
+	}
+	if defEnv.Sandbox.Network != nil {
+		runProbe("3b. Remote sandbox + network allowlist/credential only", map[string]any{
+			"type":    "remote",
+			"network": defEnv.Sandbox.Network,
+		})
+	}
+	if len(defEnv.Sandbox.Sources) > 0 {
+		runProbe("3c. Remote sandbox + repository sources only", map[string]any{
+			"type":    "remote",
+			"sources": defEnv.Sandbox.Sources,
+		})
 	}
 	return nil
 }

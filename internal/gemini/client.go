@@ -234,8 +234,27 @@ type TriggerExecution struct {
 }
 
 type TriggerExecutionListResponse struct {
-	Executions    []TriggerExecution `json:"executions"`
-	NextPageToken string             `json:"next_page_token,omitempty"`
+	TriggerExecutions []TriggerExecution `json:"trigger_executions,omitempty"`
+	Executions        []TriggerExecution `json:"executions,omitempty"`
+	NextPageToken     string             `json:"next_page_token,omitempty"`
+}
+
+// InteractionUsage mirrors token usage returned by GET /v1beta/interactions/{id}.
+type InteractionUsage struct {
+	TotalInputTokens   int64 `json:"total_input_tokens,omitempty"`
+	TotalCachedTokens  int64 `json:"total_cached_tokens,omitempty"`
+	TotalOutputTokens  int64 `json:"total_output_tokens,omitempty"`
+	TotalThoughtTokens int64 `json:"total_thought_tokens,omitempty"`
+	TotalTokens        int64 `json:"total_tokens,omitempty"`
+}
+
+// InteractionResponse is a minimal projection of /v1beta/interactions responses.
+type InteractionResponse struct {
+	ID            string            `json:"id,omitempty"`
+	Status        string            `json:"status,omitempty"`
+	EnvironmentID string            `json:"environment_id,omitempty"`
+	Error         any               `json:"error,omitempty"`
+	Usage         *InteractionUsage `json:"usage,omitempty"`
 }
 
 // Credential mirrors the Gemini API v1beta Credential resource.
@@ -294,7 +313,7 @@ func (c *Client) do(ctx context.Context, method, path string, reqBody any, respB
 
 	httpClient := c.HTTPClient
 	if httpClient == nil {
-		httpClient = &http.Client{Timeout: 60 * time.Second}
+		httpClient = &http.Client{Timeout: 90 * time.Second}
 	}
 	resp, err := httpClient.Do(req)
 	if err != nil {
@@ -343,6 +362,12 @@ func (c *Client) ListTriggers(ctx context.Context) ([]Trigger, error) {
 	return all, nil
 }
 
+func (c *Client) GetTriggerRaw(ctx context.Context, id string) (map[string]any, error) {
+	var out map[string]any
+	err := c.do(ctx, http.MethodGet, "/triggers/"+id, nil, &out)
+	return out, err
+}
+
 func (c *Client) CreateTrigger(ctx context.Context, t Trigger) (Trigger, error) {
 	var out Trigger
 	err := c.do(ctx, http.MethodPost, "/triggers", t, &out)
@@ -361,14 +386,29 @@ func (c *Client) DeleteTrigger(ctx context.Context, id string) error {
 
 func (c *Client) RunTrigger(ctx context.Context, id string) (TriggerExecution, error) {
 	var out TriggerExecution
-	err := c.do(ctx, http.MethodPost, "/triggers/"+id+"/executions", map[string]any{}, &out)
+	err := c.do(ctx, http.MethodPost, "/triggers/"+id+"/executions", nil, &out)
 	return out, err
 }
 
 func (c *Client) ListTriggerExecutions(ctx context.Context, id string) ([]TriggerExecution, error) {
 	var out TriggerExecutionListResponse
 	err := c.do(ctx, http.MethodGet, "/triggers/"+id+"/executions", nil, &out)
+	if len(out.TriggerExecutions) > 0 {
+		return out.TriggerExecutions, err
+	}
 	return out.Executions, err
+}
+
+func (c *Client) CreateInteraction(ctx context.Context, payload map[string]any) (InteractionResponse, error) {
+	var out InteractionResponse
+	err := c.do(ctx, http.MethodPost, "/interactions", payload, &out)
+	return out, err
+}
+
+func (c *Client) GetInteraction(ctx context.Context, id string) (InteractionResponse, error) {
+	var out InteractionResponse
+	err := c.do(ctx, http.MethodGet, "/interactions/"+id, nil, &out)
+	return out, err
 }
 
 func (c *Client) ListCredentials(ctx context.Context) ([]Credential, error) {
