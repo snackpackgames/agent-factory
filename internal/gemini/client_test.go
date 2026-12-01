@@ -190,3 +190,48 @@ func TestInteractionResponseExtractText(t *testing.T) {
 		t.Errorf("Steps text = %q", got)
 	}
 }
+
+func TestCredentialPrefixSerialization(t *testing.T) {
+	cDefault := Credential{ID: "a", Type: "bearer_token", Token: "tok"}
+	b, err := json.Marshal(cDefault)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := m["prefix"]; ok {
+		t.Errorf("expected nil Prefix to be omitted, got %s", string(b))
+	}
+
+	basic := "Basic"
+	cBasic := Credential{ID: "b", Type: "bearer_token", Token: "b64", Prefix: &basic}
+	b, err = json.Marshal(cBasic)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = nil
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	if m["prefix"] != "Basic" {
+		t.Errorf("prefix = %v, want Basic", m["prefix"])
+	}
+
+	empty := ""
+	cNone := Credential{ID: "c", Type: "bearer_token", Token: "raw", HeaderName: "x-api-key", Prefix: &empty}
+	b, err = json.Marshal(cNone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m = nil
+	if err := json.Unmarshal(b, &m); err != nil {
+		t.Fatal(err)
+	}
+	v, ok := m["prefix"]
+	if !ok || v != "" {
+		t.Errorf("expected explicit empty prefix, got %s", string(b))
+	}
+}
+
