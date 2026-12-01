@@ -323,13 +323,14 @@ func (r InteractionResponse) ExtractText() string {
 
 // Credential mirrors the Gemini API v1beta Credential resource.
 type Credential struct {
-	ID         string `json:"id,omitempty"`
-	Type       string `json:"type"`
-	Token      string `json:"token,omitempty"`
-	HeaderName string `json:"header_name,omitempty"`
-	Status     string `json:"status,omitempty"`
-	CreateTime string `json:"create_time,omitempty"`
-	UpdateTime string `json:"update_time,omitempty"`
+	ID         string  `json:"id,omitempty"`
+	Type       string  `json:"type"`
+	Token      string  `json:"token,omitempty"`
+	HeaderName string  `json:"header_name,omitempty"`
+	Prefix     *string `json:"prefix,omitempty"`
+	Status     string  `json:"status,omitempty"`
+	CreateTime string  `json:"create_time,omitempty"`
+	UpdateTime string  `json:"update_time,omitempty"`
 }
 
 type CredentialListResponse struct {

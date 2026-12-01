@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -698,6 +699,10 @@ func runCredentials(args []string) error {
 		id := fs.String("id", "", "Credential ID (e.g. github-ansible-pat)")
 		credType := fs.String("type", "bearer_token", "Credential type (bearer_token)")
 		tokenEnv := fs.String("token-env", "GITHUB_TOKEN", "Env var holding the secret token")
+		headerName := fs.String("header-name", "", "HTTP header name to inject (default: Authorization)")
+		prefixVal := fs.String("prefix", "", "Header value prefix (default: Bearer; e.g. Basic or empty via --no-prefix)")
+		noPrefix := fs.Bool("no-prefix", false, "Send header value with empty prefix (\"\")")
+		basicUser := fs.String("basic-user", "", "If set, base64-encode <basic-user>:<token> and default prefix to Basic (e.g. x-oauth-basic for GitHub Git HTTPS)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -708,10 +713,25 @@ func runCredentials(args []string) error {
 		if token == "" {
 			return fmt.Errorf("environment variable %s is empty", *tokenEnv)
 		}
+		var prefixPtr *string
+		if *basicUser != "" {
+			token = base64.StdEncoding.EncodeToString([]byte(*basicUser + ":" + token))
+			p := "Basic"
+			prefixPtr = &p
+		}
+		if *noPrefix {
+			p := ""
+			prefixPtr = &p
+		} else if *prefixVal != "" {
+			p := *prefixVal
+			prefixPtr = &p
+		}
 		out, err := client.CreateCredential(ctx, gemini.Credential{
-			ID:    *id,
-			Type:  *credType,
-			Token: token,
+			ID:         *id,
+			Type:       *credType,
+			Token:      token,
+			HeaderName: *headerName,
+			Prefix:     prefixPtr,
 		})
 		if err != nil {
 			return err
@@ -725,6 +745,7 @@ func runCredentials(args []string) error {
 		id := fs.String("id", "", "Credential ID to rotate")
 		credType := fs.String("type", "bearer_token", "Credential type")
 		tokenEnv := fs.String("token-env", "GITHUB_TOKEN", "Env var holding the new secret token")
+		basicUser := fs.String("basic-user", "", "If set, base64-encode <basic-user>:<token> before rotating")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -734,6 +755,9 @@ func runCredentials(args []string) error {
 		token := strings.TrimSpace(os.Getenv(*tokenEnv))
 		if token == "" {
 			return fmt.Errorf("environment variable %s is empty", *tokenEnv)
+		}
+		if *basicUser != "" {
+			token = base64.StdEncoding.EncodeToString([]byte(*basicUser + ":" + token))
 		}
 		out, err := client.RotateCredential(ctx, *id, *credType, token)
 		if err != nil {
