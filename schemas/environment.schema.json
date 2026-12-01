@@ -22,6 +22,9 @@
       "additionalProperties": false,
       "properties": {
         "type": { "type": "string", "enum": ["remote"] },
+        "persist": { "type": "boolean", "default": false, "description": "Reuse a warm sandbox environment_id across exec runs (7-day TTL refreshed on each run)." },
+        "bootstrap": { "type": "string", "description": "Optional one-time toolchain/cache setup instructions run when warming a fresh persistent sandbox." },
+        "bootstrap_model": { "type": "string", "description": "Optional Gemini model used for sandbox bootstrap (defaults to gemini-3.5-flash-lite)." },
         "sources": {
           "type": "array",
           "items": {

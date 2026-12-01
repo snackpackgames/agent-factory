@@ -67,6 +67,8 @@ func main() {
 		err = runDeleteTriggers(args)
 	case "inspect":
 		err = runInspect(args)
+	case "env":
+		err = runEnv(args)
 	case "credentials":
 		err = runCredentials(args)
 	case "version", "-v", "--version":
@@ -492,18 +494,189 @@ func runDoctor(args []string) error {
 	return nil
 }
 
+func buildEnvSpec(sb config.SandboxConfig) map[string]any {
+	envSpec := map[string]any{
+		"type": sb.Type,
+	}
+	if len(sb.Sources) > 0 {
+		envSpec["sources"] = sb.Sources
+	}
+	if len(sb.Env) > 0 {
+		envSpec["env"] = sb.Env
+	}
+	if sb.Network != nil {
+		envSpec["network"] = sb.Network
+	}
+	return envSpec
+}
+
+func writeEnvIDFile(path, envID string) {
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(envID) == "" {
+		return
+	}
+	if err := os.WriteFile(path, []byte(strings.TrimSpace(envID)+"\n"), 0o600); err != nil {
+		fmt.Fprintf(os.Stderr, "warning: could not write environment_id to %s: %v\n", path, err)
+	}
+}
+
+func verifyDeclaredCredentials(ctx context.Context, client *gemini.Client, creds []config.CredentialRef) error {
+	if len(creds) == 0 {
+		return nil
+	}
+	liveCreds, err := client.ListCredentials(ctx)
+	if err != nil {
+		return fmt.Errorf("list credentials: %w", err)
+	}
+	credSet := make(map[string]bool, len(liveCreds))
+	for _, c := range liveCreds {
+		credSet[c.ID] = true
+	}
+	var missing []string
+	for _, req := range creds {
+		if !credSet[req.ID] {
+			missing = append(missing, req.ID)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("missing required Gemini credentials: %s", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func warmEnvironment(
+	ctx context.Context,
+	client *gemini.Client,
+	agent string,
+	env config.Environment,
+	pollInterval time.Duration,
+) (string, error) {
+	model := env.Sandbox.BootstrapModel
+	if strings.TrimSpace(model) == "" {
+		model = "gemini-3.5-flash-lite"
+	}
+	prompt := strings.TrimSpace(env.Sandbox.Bootstrap)
+	if prompt == "" {
+		prompt = "Verify the mounted workspace exists and reply with OK."
+	}
+
+	payload := map[string]any{
+		"agent": agent,
+		"agent_config": map[string]any{
+			"type":             "antigravity",
+			"model":            model,
+			"max_total_tokens": "400000",
+		},
+		"input":       prompt,
+		"background":  true,
+		"store":       true,
+		"environment": buildEnvSpec(env.Sandbox),
+	}
+
+	started := time.Now()
+	fmt.Printf("Warming fresh sandbox environment %q (model=%s)...\n", env.Metadata.Name, model)
+	inter, err := client.CreateInteraction(ctx, payload)
+	if err != nil {
+		return "", fmt.Errorf("warm environment %s: %w", env.Metadata.Name, err)
+	}
+	fmt.Printf("Bootstrap interaction started: id=%s status=%s env=%s\n", inter.ID, inter.Status, inter.EnvironmentID)
+
+	deadline := started.Add(15 * time.Minute)
+	lastLog := time.Now()
+	for inter.Status == "" || inter.Status == "queued" || inter.Status == "in_progress" {
+		if time.Now().After(deadline) {
+			_ = client.CancelInteraction(ctx, inter.ID)
+			return inter.EnvironmentID, fmt.Errorf("bootstrap interaction %s timed out after 15m", inter.ID)
+		}
+		time.Sleep(pollInterval)
+		updated, perr := client.GetInteraction(ctx, inter.ID)
+		if perr != nil {
+			fmt.Fprintf(os.Stderr, "bootstrap poll warning (%s): %v\n", inter.ID, perr)
+			continue
+		}
+		inter = updated
+		if time.Since(lastLog) >= 60*time.Second {
+			fmt.Printf("  [bootstrap %s] status=%s env=%s\n", time.Since(started).Round(time.Second), inter.Status, inter.EnvironmentID)
+			lastLog = time.Now()
+		}
+	}
+
+	elapsed := time.Since(started).Round(time.Second)
+	fmt.Printf("Bootstrap finished in %s: status=%s env=%s", elapsed, inter.Status, inter.EnvironmentID)
+	if inter.Usage != nil {
+		fmt.Printf(" tokens=%d", inter.Usage.TotalTokens)
+	}
+	fmt.Println()
+	if inter.Status != "completed" {
+		return inter.EnvironmentID, fmt.Errorf("bootstrap interaction %s finished with status %q", inter.ID, inter.Status)
+	}
+	return inter.EnvironmentID, nil
+}
+
+func runEnv(args []string) error {
+	if len(args) < 1 {
+		return fmt.Errorf("usage: agent-factory env warm [--dir .agent-factory] [--write-environment-id <path>] <env-name>")
+	}
+	sub := args[0]
+	rest := args[1:]
+	switch sub {
+	case "warm":
+		fs := flag.NewFlagSet("env warm", flag.ExitOnError)
+		dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
+		pollInterval := fs.Duration("poll-interval", 10*time.Second, "Polling interval")
+		writeEnvID := fs.String("write-environment-id", "", "Write resulting environment_id to this file")
+		tplDirs := kvFlags{}
+		fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
+		if err := fs.Parse(rest); err != nil {
+			return err
+		}
+		envName := "default"
+		if fs.NArg() >= 1 {
+			envName = fs.Arg(0)
+		}
+		loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+		if err != nil {
+			return err
+		}
+		env, ok := loaded.Environments[envName]
+		if !ok {
+			return fmt.Errorf("environment %q not found in %s", envName, *dir)
+		}
+		client, err := newClientFromEnv()
+		if err != nil {
+			return err
+		}
+		ctx := context.Background()
+		if err := verifyDeclaredCredentials(ctx, client, loaded.Factory.Credentials); err != nil {
+			return err
+		}
+		envID, err := warmEnvironment(ctx, client, loaded.Factory.Provider.Agent, env, *pollInterval)
+		writeEnvIDFile(*writeEnvID, envID)
+		if err != nil {
+			return err
+		}
+		fmt.Printf("Warm environment ready: %s\n", envID)
+		return nil
+	default:
+		return fmt.Errorf("unknown env subcommand %q (expected warm)", sub)
+	}
+}
+
 func runExec(args []string) error {
 	fs := flag.NewFlagSet("exec", flag.ExitOnError)
 	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
 	respectEnabled := fs.Bool("respect-enabled", false, "Skip cleanly if automation has enabled: false")
 	pollInterval := fs.Duration("poll-interval", 10*time.Second, "Polling interval for background interaction status")
+	envIDFlag := fs.String("environment-id", "", "Reuse an existing warm sandbox environment_id (falls back to AGENT_FACTORY_ENVIRONMENT_ID)")
+	freshEnv := fs.Bool("fresh-environment", false, "Ignore cached environment_id and provision a fresh sandbox")
+	writeEnvID := fs.String("write-environment-id", "", "Write the active environment_id to this file for reuse across runs")
+	maxCumOverride := fs.Int64("max-cumulative-tokens", 0, "Override hard client-side cumulative token cap (0 = use YAML config)")
 	tplDirs := kvFlags{}
 	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
-		return fmt.Errorf("usage: agent-factory exec [--dir .agent-factory] [--respect-enabled] <automation-name>")
+		return fmt.Errorf("usage: agent-factory exec [--dir .agent-factory] [--respect-enabled] [--environment-id <id>] <automation-name>")
 	}
 	targetName := fs.Arg(0)
 
@@ -534,62 +707,77 @@ func runExec(args []string) error {
 	}
 	ctx := context.Background()
 
-	// Verify all declared credentials exist before starting an execution.
-	if len(loaded.Factory.Credentials) > 0 {
-		liveCreds, err := client.ListCredentials(ctx)
-		if err != nil {
-			return fmt.Errorf("list credentials: %w", err)
-		}
-		credSet := make(map[string]bool, len(liveCreds))
-		for _, c := range liveCreds {
-			credSet[c.ID] = true
-		}
-		var missing []string
-		for _, req := range loaded.Factory.Credentials {
-			if !credSet[req.ID] {
-				missing = append(missing, req.ID)
-			}
-		}
-		if len(missing) > 0 {
-			return fmt.Errorf("missing required Gemini credentials: %s", strings.Join(missing, ", "))
-		}
+	if err := verifyDeclaredCredentials(ctx, client, loaded.Factory.Credentials); err != nil {
+		return err
 	}
 
-	envSpec := map[string]any{
-		"type": chosen.Environment.Sandbox.Type,
-	}
-	if len(chosen.Environment.Sandbox.Sources) > 0 {
-		envSpec["sources"] = chosen.Environment.Sandbox.Sources
-	}
-	if len(chosen.Environment.Sandbox.Env) > 0 {
-		envSpec["env"] = chosen.Environment.Sandbox.Env
-	}
-	if chosen.Environment.Sandbox.Network != nil {
-		envSpec["network"] = chosen.Environment.Sandbox.Network
+	maxCumulative := chosen.MaxCumulativeTokens
+	if *maxCumOverride > 0 {
+		maxCumulative = *maxCumOverride
 	}
 
-	payload := map[string]any{
-		"agent": chosen.Agent,
-		"agent_config": map[string]any{
-			"type":             "antigravity",
-			"model":            chosen.Model,
-			"max_total_tokens": strconv.FormatInt(chosen.MaxTotalTokens, 10),
-		},
-		"input":       chosen.RenderedPrompt,
-		"background":  true,
-		"store":       true,
-		"environment": envSpec,
+	cachedEnvID := strings.TrimSpace(*envIDFlag)
+	if cachedEnvID == "" {
+		cachedEnvID = strings.TrimSpace(os.Getenv("AGENT_FACTORY_ENVIRONMENT_ID"))
+	}
+	if *freshEnv {
+		cachedEnvID = ""
+	}
+
+	newPayload := func(envField any) map[string]any {
+		return map[string]any{
+			"agent": chosen.Agent,
+			"agent_config": map[string]any{
+				"type":             "antigravity",
+				"model":            chosen.Model,
+				"max_total_tokens": strconv.FormatInt(chosen.MaxTotalTokens, 10),
+			},
+			"input":       chosen.RenderedPrompt,
+			"background":  true,
+			"store":       true,
+			"environment": envField,
+		}
 	}
 
 	started := time.Now()
-	fmt.Printf("Starting %s (model=%s, max_tokens=%d, timeout=%ds)...\n",
-		chosen.DisplayName, chosen.Model, chosen.MaxTotalTokens, chosen.ExecutionTimeoutSeconds)
+	fmt.Printf("Starting %s (model=%s, max_tokens=%d, max_cumulative=%d, timeout=%ds)...\n",
+		chosen.DisplayName, chosen.Model, chosen.MaxTotalTokens, maxCumulative, chosen.ExecutionTimeoutSeconds)
 
-	inter, err := client.CreateInteraction(ctx, payload)
-	if err != nil {
-		return fmt.Errorf("create interaction for %s: %w", chosen.DisplayName, err)
+	var inter gemini.InteractionResponse
+	reused := false
+	if cachedEnvID != "" {
+		fmt.Printf("Attempting to reuse warm environment %s...\n", cachedEnvID)
+		inter, err = client.CreateInteraction(ctx, newPayload(cachedEnvID))
+		if err == nil {
+			reused = true
+		} else {
+			var apiErr *gemini.APIError
+			if errors.As(err, &apiErr) && (apiErr.StatusCode == 400 || apiErr.StatusCode == 404) {
+				fmt.Printf("Warm environment %s unavailable (HTTP %d); falling back to fresh sandbox.\n", cachedEnvID, apiErr.StatusCode)
+			} else {
+				return fmt.Errorf("create interaction for %s (env=%s): %w", chosen.DisplayName, cachedEnvID, err)
+			}
+		}
 	}
-	fmt.Printf("Interaction started: id=%s status=%s env=%s\n", inter.ID, inter.Status, inter.EnvironmentID)
+
+	if !reused {
+		var envField any = buildEnvSpec(chosen.Environment.Sandbox)
+		if chosen.Environment.Sandbox.Persist && strings.TrimSpace(chosen.Environment.Sandbox.Bootstrap) != "" {
+			warmedID, werr := warmEnvironment(ctx, client, chosen.Agent, chosen.Environment, *pollInterval)
+			writeEnvIDFile(*writeEnvID, warmedID)
+			if werr != nil {
+				return fmt.Errorf("bootstrap persistent environment %s: %w", chosen.EnvironmentName, werr)
+			}
+			envField = warmedID
+		}
+		inter, err = client.CreateInteraction(ctx, newPayload(envField))
+		if err != nil {
+			return fmt.Errorf("create interaction for %s: %w", chosen.DisplayName, err)
+		}
+	}
+
+	writeEnvIDFile(*writeEnvID, inter.EnvironmentID)
+	fmt.Printf("Interaction started: id=%s status=%s env=%s (reused=%v)\n", inter.ID, inter.Status, inter.EnvironmentID, reused)
 
 	deadline := started.Add(time.Duration(chosen.ExecutionTimeoutSeconds) * time.Second)
 	lastStatus := inter.Status
@@ -611,6 +799,19 @@ func runExec(args []string) error {
 			continue
 		}
 		inter = updated
+		writeEnvIDFile(*writeEnvID, inter.EnvironmentID)
+
+		if maxCumulative > 0 && inter.Usage != nil && inter.Usage.TotalTokens > maxCumulative {
+			fmt.Printf("Cumulative token cap exceeded (%d > %d); canceling interaction %s...\n",
+				inter.Usage.TotalTokens, maxCumulative, inter.ID)
+			_ = client.CancelInteraction(ctx, inter.ID)
+			if raw, rerr := client.GetInteractionRaw(ctx, inter.ID); rerr == nil {
+				printInteractionSummary(raw, 10)
+			}
+			return fmt.Errorf("interaction %s exceeded max_cumulative_tokens (%d > %d)",
+				inter.ID, inter.Usage.TotalTokens, maxCumulative)
+		}
+
 		if inter.Status != lastStatus || time.Since(lastLog) >= 60*time.Second {
 			toks := int64(0)
 			if inter.Usage != nil {

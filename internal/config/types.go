@@ -29,6 +29,7 @@ type DefaultsConfig struct {
 	TimeZone                string `yaml:"time_zone"`
 	Model                   string `yaml:"model"`
 	MaxTotalTokens          int64  `yaml:"max_total_tokens"`
+	MaxCumulativeTokens     int64  `yaml:"max_cumulative_tokens,omitempty"`
 	ExecutionTimeoutSeconds int    `yaml:"execution_timeout_seconds"`
 	MaxConsecutiveFailures  int    `yaml:"max_consecutive_failures"`
 	Environment             string `yaml:"environment"`
@@ -53,10 +54,13 @@ type EnvironmentMetadata struct {
 }
 
 type SandboxConfig struct {
-	Type    string            `yaml:"type"` // "remote"
-	Sources []SourceMount     `yaml:"sources,omitempty"`
-	Env     map[string]string `yaml:"env,omitempty"`
-	Network *NetworkConfig    `yaml:"network,omitempty"`
+	Type           string            `yaml:"type"` // "remote"
+	Persist        bool              `yaml:"persist,omitempty"`
+	Bootstrap      string            `yaml:"bootstrap,omitempty"`
+	BootstrapModel string            `yaml:"bootstrap_model,omitempty"`
+	Sources        []SourceMount     `yaml:"sources,omitempty"`
+	Env            map[string]string `yaml:"env,omitempty"`
+	Network        *NetworkConfig    `yaml:"network,omitempty"`
 }
 
 type SourceMount struct {
@@ -97,6 +101,7 @@ type AutomationMetadata struct {
 type RuntimeConfig struct {
 	Model                   string `yaml:"model,omitempty"`
 	MaxTotalTokens          int64  `yaml:"max_total_tokens,omitempty"`
+	MaxCumulativeTokens     int64  `yaml:"max_cumulative_tokens,omitempty"`
 	ExecutionTimeoutSeconds int    `yaml:"execution_timeout_seconds,omitempty"`
 	MaxConsecutiveFailures  int    `yaml:"max_consecutive_failures,omitempty"`
 }
@@ -119,6 +124,7 @@ type ResolvedAutomation struct {
 	Agent                   string
 	Model                   string
 	MaxTotalTokens          int64
+	MaxCumulativeTokens     int64
 	ExecutionTimeoutSeconds int
 	MaxConsecutiveFailures  int
 	EnvironmentName         string
