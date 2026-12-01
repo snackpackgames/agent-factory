@@ -1,12 +1,12 @@
 name: "Agent Factory Reconciler"
-description: "Declarative YAML validate / plan / apply / run for Gemini API Antigravity Triggers"
+description: "Declarative YAML validate / plan / apply / run / exec / env-warm for Gemini Managed Agents"
 branding:
   icon: "cpu"
   color: "purple"
 
 inputs:
   command:
-    description: "Command to run: validate | plan | apply | run | exec | status | doctor | delete-triggers"
+    description: "Command to run: validate | plan | apply | run | exec | env-warm | status | doctor | inspect | delete-triggers"
     required: true
     default: "plan"
   dir:
@@ -14,9 +14,25 @@ inputs:
     required: false
     default: ".agent-factory"
   automation:
-    description: "Automation name (required when command is 'run' or 'exec')"
+    description: "Automation name (for run/exec), environment name (for env-warm), or Interaction ID (for inspect)"
     required: false
     default: ""
+  environment:
+    description: "Environment name used for warm-sandbox cache keying and env-warm (default: default)"
+    required: false
+    default: "default"
+  environment_id:
+    description: "Optional seed or explicit Gemini Managed Agents environment_id to reuse"
+    required: false
+    default: ""
+  persist_environment:
+    description: "Persist and reuse warm sandbox environment_id across runs via GitHub Actions cache"
+    required: false
+    default: "true"
+  fresh_environment:
+    description: "Ignore cached environment_id and provision a fresh sandbox"
+    required: false
+    default: "false"
   respect_enabled:
     description: "Skip execution cleanly when automation has enabled: false (for scheduled 'exec' runs)"
     required: false
@@ -30,7 +46,7 @@ inputs:
     required: false
     default: "true"
   gemini_api_key:
-    description: "Gemini API key (required for plan, apply, run, exec, status, doctor, delete-triggers)"
+    description: "Gemini API key (required for plan, apply, run, exec, env-warm, status, doctor, inspect, delete-triggers)"
     required: false
     default: ""
   github_token:
@@ -46,6 +62,9 @@ outputs:
   plan_markdown:
     description: "Rendered Markdown plan (populated when command is 'plan')"
     value: ${{ steps.exec.outputs.plan_markdown }}
+  environment_id:
+    description: "Active Gemini Managed Agents environment_id (populated when command is 'exec' or 'env-warm')"
+    value: ${{ steps.exec.outputs.environment_id }}
 
 runs:
   using: "composite"
@@ -54,6 +73,15 @@ runs:
       uses: actions/setup-go@v5
       with:
         go-version: ${{ inputs.go_version }}
+
+    - name: Restore warm environment ID
+      if: inputs.persist_environment == 'true' && inputs.fresh_environment != 'true' && (inputs.command == 'exec' || inputs.command == 'env-warm')
+      uses: actions/cache/restore@v4
+      with:
+        path: ${{ runner.temp }}/agent-factory-env-id
+        key: agent-factory-env-${{ inputs.environment }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: |
+          agent-factory-env-${{ inputs.environment }}-
 
     - name: Build agent-factory
       shell: bash
@@ -69,11 +97,18 @@ runs:
         INPUT_COMMAND: ${{ inputs.command }}
         INPUT_DIR: ${{ inputs.dir }}
         INPUT_AUTOMATION: ${{ inputs.automation }}
+        INPUT_ENVIRONMENT: ${{ inputs.environment }}
+        INPUT_ENVIRONMENT_ID: ${{ inputs.environment_id }}
+        INPUT_FRESH_ENVIRONMENT: ${{ inputs.fresh_environment }}
         INPUT_RESPECT_ENABLED: ${{ inputs.respect_enabled }}
         INPUT_PRUNE: ${{ inputs.prune }}
       run: |
         set -euo pipefail
         BIN="${RUNNER_TEMP}/agent-factory"
+        ENV_CACHE_FILE="${RUNNER_TEMP}/agent-factory-env-id"
+        ENV_NEW_FILE="${RUNNER_TEMP}/agent-factory-env-id-new"
+        rm -f "${ENV_NEW_FILE}"
+
         PRUNE_FLAG=""
         if [ "${INPUT_PRUNE}" = "true" ]; then
           PRUNE_FLAG="--prune"
@@ -83,57 +118,106 @@ runs:
           RESPECT_FLAG="--respect-enabled"
         fi
 
+        CACHED_ENV_ID=""
+        if [ -s "${ENV_CACHE_FILE}" ]; then
+          CACHED_ENV_ID="$(tr -d '[:space:]' < "${ENV_CACHE_FILE}")"
+        fi
+
+        SELECTED_ENV_ID="${CACHED_ENV_ID}"
+        if [ -z "${SELECTED_ENV_ID}" ] && [ -n "${INPUT_ENVIRONMENT_ID}" ]; then
+          SELECTED_ENV_ID="${INPUT_ENVIRONMENT_ID}"
+        fi
+
+        RC=0
         case "${INPUT_COMMAND}" in
           validate)
-            "$BIN" validate --dir "${INPUT_DIR}"
+            "$BIN" validate --dir "${INPUT_DIR}" || RC=$?
             ;;
           plan)
-            PLAN_MD="$("$BIN" plan --dir "${INPUT_DIR}" --markdown ${PRUNE_FLAG})"
-            echo "$PLAN_MD"
-            {
-              echo "plan_markdown<<EOF_PLAN"
+            PLAN_MD="$("$BIN" plan --dir "${INPUT_DIR}" --markdown ${PRUNE_FLAG})" || RC=$?
+            if [ "${RC}" -eq 0 ]; then
               echo "$PLAN_MD"
-              echo "EOF_PLAN"
-            } >> "$GITHUB_OUTPUT"
+              {
+                echo "plan_markdown<<EOF_PLAN"
+                echo "$PLAN_MD"
+                echo "EOF_PLAN"
+              } >> "$GITHUB_OUTPUT"
+            fi
             ;;
           apply)
-            "$BIN" apply --dir "${INPUT_DIR}" ${PRUNE_FLAG}
+            "$BIN" apply --dir "${INPUT_DIR}" ${PRUNE_FLAG} || RC=$?
             ;;
           run)
             if [ -z "${INPUT_AUTOMATION}" ]; then
               echo "Error: inputs.automation is required when command=run" >&2
               exit 2
             fi
-            "$BIN" run --dir "${INPUT_DIR}" "${INPUT_AUTOMATION}"
+            "$BIN" run --dir "${INPUT_DIR}" "${INPUT_AUTOMATION}" || RC=$?
             ;;
           exec)
             if [ -z "${INPUT_AUTOMATION}" ]; then
               echo "Error: inputs.automation is required when command=exec" >&2
               exit 2
             fi
-            "$BIN" exec --dir "${INPUT_DIR}" ${RESPECT_FLAG} "${INPUT_AUTOMATION}"
+            EXEC_ARGS=(exec --dir "${INPUT_DIR}" --write-environment-id "${ENV_NEW_FILE}")
+            if [ -n "${RESPECT_FLAG}" ]; then
+              EXEC_ARGS+=("${RESPECT_FLAG}")
+            fi
+            if [ "${INPUT_FRESH_ENVIRONMENT}" = "true" ]; then
+              EXEC_ARGS+=(--fresh-environment)
+            elif [ -n "${SELECTED_ENV_ID}" ]; then
+              EXEC_ARGS+=(--environment-id "${SELECTED_ENV_ID}")
+            fi
+            EXEC_ARGS+=("${INPUT_AUTOMATION}")
+            "$BIN" "${EXEC_ARGS[@]}" || RC=$?
+            ;;
+          env-warm)
+            ENV_TARGET="${INPUT_ENVIRONMENT}"
+            if [ -n "${INPUT_AUTOMATION}" ]; then
+              ENV_TARGET="${INPUT_AUTOMATION}"
+            fi
+            "$BIN" env warm --dir "${INPUT_DIR}" --write-environment-id "${ENV_NEW_FILE}" "${ENV_TARGET}" || RC=$?
             ;;
           status)
-            "$BIN" status --dir "${INPUT_DIR}"
+            "$BIN" status --dir "${INPUT_DIR}" || RC=$?
             ;;
           doctor)
-            "$BIN" doctor --dir "${INPUT_DIR}"
+            "$BIN" doctor --dir "${INPUT_DIR}" || RC=$?
             ;;
           delete-triggers)
-            "$BIN" delete-triggers --dir "${INPUT_DIR}"
+            "$BIN" delete-triggers --dir "${INPUT_DIR}" || RC=$?
             ;;
           inspect)
             if [ -z "${INPUT_AUTOMATION}" ]; then
               echo "Error: inputs.automation (interaction ID) is required when command=inspect" >&2
               exit 2
             fi
-            "$BIN" inspect "${INPUT_AUTOMATION}"
+            "$BIN" inspect "${INPUT_AUTOMATION}" || RC=$?
             ;;
           *)
             echo "Unknown command: ${INPUT_COMMAND}" >&2
             exit 2
             ;;
         esac
+
+        if [ -s "${ENV_NEW_FILE}" ]; then
+          NEW_ENV_ID="$(tr -d '[:space:]' < "${ENV_NEW_FILE}")"
+          echo "environment_id=${NEW_ENV_ID}" >> "$GITHUB_OUTPUT"
+          if [ -n "${NEW_ENV_ID}" ] && [ "${NEW_ENV_ID}" != "${CACHED_ENV_ID}" ]; then
+            printf '%s\n' "${NEW_ENV_ID}" > "${ENV_CACHE_FILE}"
+            echo "cache_dirty=true" >> "$GITHUB_OUTPUT"
+            echo "Warm environment ID updated for cache persistence: ${NEW_ENV_ID}"
+          fi
+        fi
+
+        exit "${RC}"
+
+    - name: Save warm environment ID
+      if: always() && steps.exec.outputs.cache_dirty == 'true' && inputs.persist_environment == 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: ${{ runner.temp }}/agent-factory-env-id
+        key: agent-factory-env-${{ inputs.environment }}-${{ github.run_id }}-${{ github.run_attempt }}
 
     - name: Comment plan on PR
       if: inputs.command == 'plan' && inputs.comment_pr == 'true' && github.event_name == 'pull_request'

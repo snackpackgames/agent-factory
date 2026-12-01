@@ -322,3 +322,73 @@ prompt:
 		t.Errorf("timeout = %d, want 1800", loaded.Automations[0].ExecutionTimeoutSeconds)
 	}
 }
+
+func TestLoadPersistentEnvAndCumulativeTokenCap(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "factory.yaml"), `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: demo
+  repo: owner/demo
+  default_branch: master
+provider:
+  type: gemini-interactions
+  agent: antigravity-preview-09-2026
+defaults:
+  time_zone: America/Los_Angeles
+  model: gemini-3.5-flash-lite
+  max_total_tokens: 400000
+  max_cumulative_tokens: 2000000
+  execution_timeout_seconds: 1800
+  max_consecutive_failures: 3
+  environment: default
+`)
+	writeFile(t, filepath.Join(dir, "environments/default.yaml"), `
+apiVersion: agent-factory/v1
+kind: Environment
+metadata:
+  name: default
+sandbox:
+  type: remote
+  persist: true
+  bootstrap_model: gemini-3.5-flash-lite
+  bootstrap: "Install rustup and go."
+`)
+	writeFile(t, filepath.Join(dir, "automations/a.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: default-cap
+schedule: "17 9 * * *"
+prompt:
+  inline: "Check issues"
+`)
+	writeFile(t, filepath.Join(dir, "automations/b.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: override-cap
+schedule: "17 10 * * *"
+runtime:
+  max_cumulative_tokens: 3000000
+prompt:
+  inline: "Implement issue"
+`)
+
+	loaded, err := Load(dir, LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	env := loaded.Environments["default"]
+	if !env.Sandbox.Persist || env.Sandbox.Bootstrap == "" || env.Sandbox.BootstrapModel != "gemini-3.5-flash-lite" {
+		t.Fatalf("unexpected sandbox config: %+v", env.Sandbox)
+	}
+	if loaded.Automations[0].MaxCumulativeTokens != 2000000 {
+		t.Errorf("default MaxCumulativeTokens = %d, want 2000000", loaded.Automations[0].MaxCumulativeTokens)
+	}
+	if loaded.Automations[1].MaxCumulativeTokens != 3000000 {
+		t.Errorf("override MaxCumulativeTokens = %d, want 3000000", loaded.Automations[1].MaxCumulativeTokens)
+	}
+}
+

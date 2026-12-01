@@ -287,6 +287,14 @@ func resolveAutomation(
 		return zero, fmt.Errorf("runtime.max_total_tokens must be > 0 (mandatory cost guardrail)")
 	}
 
+	maxCumulative := auto.Runtime.MaxCumulativeTokens
+	if maxCumulative == 0 {
+		maxCumulative = factory.Defaults.MaxCumulativeTokens
+	}
+	if maxCumulative < 0 {
+		return zero, fmt.Errorf("runtime.max_cumulative_tokens must be >= 0")
+	}
+
 	timeout := auto.Runtime.ExecutionTimeoutSeconds
 	if timeout == 0 {
 		timeout = factory.Defaults.ExecutionTimeoutSeconds
@@ -323,6 +331,7 @@ func resolveAutomation(
 		Agent:                   factory.Provider.Agent,
 		Model:                   model,
 		MaxTotalTokens:          maxTokens,
+		MaxCumulativeTokens:     maxCumulative,
 		ExecutionTimeoutSeconds: timeout,
 		MaxConsecutiveFailures:  maxFailures,
 		EnvironmentName:         envName,
