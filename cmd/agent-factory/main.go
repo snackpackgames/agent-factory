@@ -474,6 +474,19 @@ func runDoctor(args []string) error {
 			"sources": defEnv.Sandbox.Sources,
 		})
 	}
+	if defEnv.Sandbox.Network != nil && len(defEnv.Sandbox.Sources) > 0 {
+		fullEnv := map[string]any{
+			"type":    "remote",
+			"sources": defEnv.Sandbox.Sources,
+			"network": defEnv.Sandbox.Network,
+		}
+		if len(defEnv.Sandbox.Env) > 0 {
+			fullEnv["env"] = defEnv.Sandbox.Env
+		}
+		if !runProbe("3d. Full environment (sources + network credentials + env)", fullEnv) {
+			return fmt.Errorf("doctor probe 3d failed: combined environment (sources + network credentials) rejected")
+		}
+	}
 	return nil
 }
 
