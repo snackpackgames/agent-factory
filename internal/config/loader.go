@@ -100,9 +100,9 @@ func validateFactory(f Factory) error {
 		return fmt.Errorf("provider.type is required")
 	}
 	switch f.Provider.Type {
-	case "gemini-triggers":
+	case "gemini-triggers", "gemini-interactions":
 	default:
-		return fmt.Errorf("unsupported provider.type %q (supported: gemini-triggers)", f.Provider.Type)
+		return fmt.Errorf("unsupported provider.type %q (supported: gemini-triggers, gemini-interactions)", f.Provider.Type)
 	}
 	if f.Provider.Agent == "" {
 		return fmt.Errorf("provider.agent is required (e.g. antigravity-preview-09-2026)")
@@ -291,8 +291,12 @@ func resolveAutomation(
 	if timeout == 0 {
 		timeout = factory.Defaults.ExecutionTimeoutSeconds
 	}
-	if timeout <= 0 || timeout > 600 {
-		return zero, fmt.Errorf("runtime.execution_timeout_seconds must be between 1 and 600 (got %d)", timeout)
+	maxTimeout := 600
+	if factory.Provider.Type == "gemini-interactions" {
+		maxTimeout = 3600
+	}
+	if timeout <= 0 || timeout > maxTimeout {
+		return zero, fmt.Errorf("runtime.execution_timeout_seconds must be between 1 and %d for provider %s (got %d)", maxTimeout, factory.Provider.Type, timeout)
 	}
 
 	maxFailures := auto.Runtime.MaxConsecutiveFailures

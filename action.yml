@@ -6,7 +6,7 @@ branding:
 
 inputs:
   command:
-    description: "Command to run: validate | plan | apply | run | status"
+    description: "Command to run: validate | plan | apply | run | exec | status | doctor | delete-triggers"
     required: true
     default: "plan"
   dir:
@@ -14,9 +14,13 @@ inputs:
     required: false
     default: ".agent-factory"
   automation:
-    description: "Automation name (required when command is 'run')"
+    description: "Automation name (required when command is 'run' or 'exec')"
     required: false
     default: ""
+  respect_enabled:
+    description: "Skip execution cleanly when automation has enabled: false (for scheduled 'exec' runs)"
+    required: false
+    default: "false"
   prune:
     description: "Pass --prune to plan/apply to delete orphaned triggers"
     required: false
@@ -26,7 +30,7 @@ inputs:
     required: false
     default: "true"
   gemini_api_key:
-    description: "Gemini API key (required for plan, apply, run, status)"
+    description: "Gemini API key (required for plan, apply, run, exec, status, doctor, delete-triggers)"
     required: false
     default: ""
   github_token:
@@ -65,6 +69,7 @@ runs:
         INPUT_COMMAND: ${{ inputs.command }}
         INPUT_DIR: ${{ inputs.dir }}
         INPUT_AUTOMATION: ${{ inputs.automation }}
+        INPUT_RESPECT_ENABLED: ${{ inputs.respect_enabled }}
         INPUT_PRUNE: ${{ inputs.prune }}
       run: |
         set -euo pipefail
@@ -72,6 +77,10 @@ runs:
         PRUNE_FLAG=""
         if [ "${INPUT_PRUNE}" = "true" ]; then
           PRUNE_FLAG="--prune"
+        fi
+        RESPECT_FLAG=""
+        if [ "${INPUT_RESPECT_ENABLED}" = "true" ]; then
+          RESPECT_FLAG="--respect-enabled"
         fi
 
         case "${INPUT_COMMAND}" in
@@ -97,11 +106,21 @@ runs:
             fi
             "$BIN" run --dir "${INPUT_DIR}" "${INPUT_AUTOMATION}"
             ;;
+          exec)
+            if [ -z "${INPUT_AUTOMATION}" ]; then
+              echo "Error: inputs.automation is required when command=exec" >&2
+              exit 2
+            fi
+            "$BIN" exec --dir "${INPUT_DIR}" ${RESPECT_FLAG} "${INPUT_AUTOMATION}"
+            ;;
           status)
             "$BIN" status --dir "${INPUT_DIR}"
             ;;
           doctor)
             "$BIN" doctor --dir "${INPUT_DIR}"
+            ;;
+          delete-triggers)
+            "$BIN" delete-triggers --dir "${INPUT_DIR}"
             ;;
           *)
             echo "Unknown command: ${INPUT_COMMAND}" >&2

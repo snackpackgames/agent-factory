@@ -131,6 +131,27 @@ func TestTriggerWireDecoding(t *testing.T) {
 			},
 			wantInput: "single part",
 		},
+		{
+			name: "env as array of single-key EnvVar maps (live Gemini Triggers response)",
+			raw: `{
+				"id": "trg-4",
+				"interaction": {
+					"input": [{"type": "text", "text": "live trigger"}],
+					"environment": {
+						"type": "remote",
+						"env": [
+							{"GIT_AUTHOR_NAME": {"value": "Ansible Nightly Agent"}},
+							{"GIT_AUTHOR_EMAIL": {"value": "ansible-agent@snackpackgames.local"}}
+						]
+					}
+				}
+			}`,
+			wantEnv: map[string]string{
+				"GIT_AUTHOR_NAME":  "Ansible Nightly Agent",
+				"GIT_AUTHOR_EMAIL": "ansible-agent@snackpackgames.local",
+			},
+			wantInput: "live trigger",
+		},
 	}
 
 	for _, tc := range cases {
@@ -151,5 +172,21 @@ func TestTriggerWireDecoding(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestInteractionResponseExtractText(t *testing.T) {
+	r1 := InteractionResponse{OutputText: "Direct output"}
+	if got := r1.ExtractText(); got != "Direct output" {
+		t.Errorf("OutputText = %q", got)
+	}
+	r2 := InteractionResponse{
+		Steps: []InteractionStep{
+			{Type: "code_execution_call"},
+			{Type: "model_output", Content: []InputPart{{Type: "text", Text: "Step summary"}}},
+		},
+	}
+	if got := r2.ExtractText(); got != "Step summary" {
+		t.Errorf("Steps text = %q", got)
 	}
 }

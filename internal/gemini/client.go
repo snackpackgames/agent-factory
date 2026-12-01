@@ -188,15 +188,43 @@ func (m *EnvMap) UnmarshalJSON(data []byte) error {
 			if k == "" {
 				k = kv.Key
 			}
-			if k == "" {
+			if k != "" {
+				if kv.Value != "" {
+					out[k] = kv.Value
+				} else if kv.Credential != "" {
+					out[k] = kv.Credential
+				} else {
+					out[k] = ""
+				}
 				continue
 			}
-			if kv.Value != "" {
-				out[k] = kv.Value
-			} else if kv.Credential != "" {
-				out[k] = kv.Credential
-			} else {
-				out[k] = ""
+			// Fallback for Gemini's [{"VAR_NAME": {"value": "..."}}] array-of-maps format.
+			var single map[string]json.RawMessage
+			if err := json.Unmarshal(it, &single); err == nil {
+				for sk, sv := range single {
+					svt := bytes.TrimSpace(sv)
+					if len(svt) == 0 || bytes.Equal(svt, []byte("null")) {
+						continue
+					}
+					if svt[0] == '"' {
+						var s string
+						if err := json.Unmarshal(svt, &s); err == nil {
+							out[sk] = s
+						}
+						continue
+					}
+					var obj struct {
+						Value      string `json:"value"`
+						Credential string `json:"credential"`
+					}
+					if err := json.Unmarshal(svt, &obj); err == nil {
+						if obj.Value != "" {
+							out[sk] = obj.Value
+						} else if obj.Credential != "" {
+							out[sk] = obj.Credential
+						}
+					}
+				}
 			}
 		}
 	default:
@@ -248,13 +276,49 @@ type InteractionUsage struct {
 	TotalTokens        int64 `json:"total_tokens,omitempty"`
 }
 
-// InteractionResponse is a minimal projection of /v1beta/interactions responses.
+// InteractionStep mirrors one step entry in GET /v1beta/interactions/{id}.
+type InteractionStep struct {
+	Type    string      `json:"type,omitempty"`
+	Content []InputPart `json:"content,omitempty"`
+}
+
+// InteractionResponse is a projection of /v1beta/interactions responses.
 type InteractionResponse struct {
 	ID            string            `json:"id,omitempty"`
 	Status        string            `json:"status,omitempty"`
 	EnvironmentID string            `json:"environment_id,omitempty"`
+	OutputText    string            `json:"output_text,omitempty"`
+	Outputs       []InputPart       `json:"outputs,omitempty"`
+	Steps         []InteractionStep `json:"steps,omitempty"`
 	Error         any               `json:"error,omitempty"`
+	Errors        []any             `json:"errors,omitempty"`
 	Usage         *InteractionUsage `json:"usage,omitempty"`
+}
+
+// ExtractText returns the best available final text output from an InteractionResponse.
+func (r InteractionResponse) ExtractText() string {
+	if s := strings.TrimSpace(r.OutputText); s != "" {
+		return s
+	}
+	var parts []string
+	for _, o := range r.Outputs {
+		if (o.Type == "text" || o.Type == "") && strings.TrimSpace(o.Text) != "" {
+			parts = append(parts, o.Text)
+		}
+	}
+	if len(parts) > 0 {
+		return strings.TrimSpace(strings.Join(parts, "\n"))
+	}
+	for _, st := range r.Steps {
+		if st.Type == "model_output" {
+			for _, item := range st.Content {
+				if item.Type == "text" && strings.TrimSpace(item.Text) != "" {
+					parts = append(parts, item.Text)
+				}
+			}
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n"))
 }
 
 // Credential mirrors the Gemini API v1beta Credential resource.
@@ -409,6 +473,10 @@ func (c *Client) GetInteraction(ctx context.Context, id string) (InteractionResp
 	var out InteractionResponse
 	err := c.do(ctx, http.MethodGet, "/interactions/"+id, nil, &out)
 	return out, err
+}
+
+func (c *Client) CancelInteraction(ctx context.Context, id string) error {
+	return c.do(ctx, http.MethodPost, "/interactions/"+id+"/cancel", nil, nil)
 }
 
 func (c *Client) ListCredentials(ctx context.Context) ([]Credential, error) {
