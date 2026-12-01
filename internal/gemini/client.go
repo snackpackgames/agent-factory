@@ -476,6 +476,12 @@ func (c *Client) GetInteraction(ctx context.Context, id string) (InteractionResp
 	return out, err
 }
 
+func (c *Client) GetInteractionRaw(ctx context.Context, id string) (map[string]any, error) {
+	var out map[string]any
+	err := c.do(ctx, http.MethodGet, "/interactions/"+id, nil, &out)
+	return out, err
+}
+
 func (c *Client) CancelInteraction(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodPost, "/interactions/"+id+"/cancel", nil, nil)
 }

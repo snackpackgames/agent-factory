@@ -122,6 +122,13 @@ runs:
           delete-triggers)
             "$BIN" delete-triggers --dir "${INPUT_DIR}"
             ;;
+          inspect)
+            if [ -z "${INPUT_AUTOMATION}" ]; then
+              echo "Error: inputs.automation (interaction ID) is required when command=inspect" >&2
+              exit 2
+            fi
+            "$BIN" inspect "${INPUT_AUTOMATION}"
+            ;;
           *)
             echo "Unknown command: ${INPUT_COMMAND}" >&2
             exit 2

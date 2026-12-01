@@ -65,6 +65,8 @@ func main() {
 		err = runDoctor(args)
 	case "delete-triggers":
 		err = runDeleteTriggers(args)
+	case "inspect":
+		err = runInspect(args)
 	case "credentials":
 		err = runCredentials(args)
 	case "version", "-v", "--version":
@@ -597,6 +599,9 @@ func runExec(args []string) error {
 		if time.Now().After(deadline) {
 			fmt.Printf("Timeout reached (%ds); canceling interaction %s...\n", chosen.ExecutionTimeoutSeconds, inter.ID)
 			_ = client.CancelInteraction(ctx, inter.ID)
+			if raw, rerr := client.GetInteractionRaw(ctx, inter.ID); rerr == nil {
+				printInteractionSummary(raw, 10)
+			}
 			return fmt.Errorf("interaction %s timed out after %ds", inter.ID, chosen.ExecutionTimeoutSeconds)
 		}
 		time.Sleep(*pollInterval)
@@ -607,7 +612,13 @@ func runExec(args []string) error {
 		}
 		inter = updated
 		if inter.Status != lastStatus || time.Since(lastLog) >= 60*time.Second {
-			fmt.Printf("  [%s] status=%s env=%s\n", time.Since(started).Round(time.Second), inter.Status, inter.EnvironmentID)
+			toks := int64(0)
+			if inter.Usage != nil {
+				toks = inter.Usage.TotalTokens
+			}
+			fmt.Printf("  [%s] status=%s env=%s steps=%d outputs=%d tokens=%d\n",
+				time.Since(started).Round(time.Second), inter.Status, inter.EnvironmentID,
+				len(inter.Steps), len(inter.Outputs), toks)
 			lastStatus = inter.Status
 			lastLog = time.Now()
 		}
@@ -639,6 +650,64 @@ func runExec(args []string) error {
 		return fmt.Errorf("interaction %s finished with non-completed status %q", inter.ID, inter.Status)
 	}
 	return nil
+}
+
+func runInspect(args []string) error {
+	fs := flag.NewFlagSet("inspect", flag.ExitOnError)
+	tail := fs.Int("tail", 30, "Maximum number of trailing outputs/steps to print (0 = all)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if fs.NArg() != 1 {
+		return fmt.Errorf("usage: agent-factory inspect [--tail 30] <interaction-id>")
+	}
+	client, err := newClientFromEnv()
+	if err != nil {
+		return err
+	}
+	raw, err := client.GetInteractionRaw(context.Background(), fs.Arg(0))
+	if err != nil {
+		return err
+	}
+	printInteractionSummary(raw, *tail)
+	return nil
+}
+
+func printInteractionSummary(raw map[string]any, tail int) {
+	fmt.Printf("=== Interaction %v ===\n", raw["id"])
+	fmt.Printf("  status:         %v\n", raw["status"])
+	fmt.Printf("  environment_id: %v\n", raw["environment_id"])
+	if u, ok := raw["usage"]; ok && u != nil {
+		b, _ := json.Marshal(u)
+		fmt.Printf("  usage:          %s\n", string(b))
+	}
+	if e, ok := raw["error"]; ok && e != nil {
+		b, _ := json.Marshal(e)
+		fmt.Printf("  error:          %s\n", string(b))
+	}
+	if es, ok := raw["errors"]; ok && es != nil {
+		b, _ := json.Marshal(es)
+		fmt.Printf("  errors:         %s\n", string(b))
+	}
+	for _, field := range []string{"outputs", "steps"} {
+		items, ok := raw[field].([]any)
+		if !ok || len(items) == 0 {
+			continue
+		}
+		start := 0
+		if tail > 0 && len(items) > tail {
+			start = len(items) - tail
+		}
+		fmt.Printf("\n--- %s (%d total, showing %d..%d) ---\n", field, len(items), start+1, len(items))
+		for i := start; i < len(items); i++ {
+			b, _ := json.Marshal(items[i])
+			s := string(b)
+			if len(s) > 400 {
+				s = s[:400] + "...[truncated]"
+			}
+			fmt.Printf("[%d] %s\n", i+1, s)
+		}
+	}
 }
 
 func runDeleteTriggers(args []string) error {
