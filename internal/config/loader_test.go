@@ -275,3 +275,50 @@ prompt:
 		t.Fatalf("expected 600s timeout cap error, got: %v", err)
 	}
 }
+
+func TestLoadGeminiInteractionsAllowsLongTimeout(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "factory.yaml"), `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: demo
+  repo: owner/demo
+  default_branch: master
+provider:
+  type: gemini-interactions
+  agent: antigravity-preview-09-2026
+defaults:
+  time_zone: America/Los_Angeles
+  model: gemini-3.8-flash
+  max_total_tokens: 500000
+  execution_timeout_seconds: 1800
+  max_consecutive_failures: 3
+  environment: default
+`)
+	writeFile(t, filepath.Join(dir, "environments/default.yaml"), `
+apiVersion: agent-factory/v1
+kind: Environment
+metadata:
+  name: default
+sandbox:
+  type: remote
+`)
+	writeFile(t, filepath.Join(dir, "automations/a.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: nightly
+schedule: "0 2 * * *"
+prompt:
+  inline: "Check issues"
+`)
+
+	loaded, err := Load(dir, LoadOptions{})
+	if err != nil {
+		t.Fatalf("expected gemini-interactions 1800s timeout to succeed, got: %v", err)
+	}
+	if loaded.Automations[0].ExecutionTimeoutSeconds != 1800 {
+		t.Errorf("timeout = %d, want 1800", loaded.Automations[0].ExecutionTimeoutSeconds)
+	}
+}

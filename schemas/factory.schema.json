@@ -23,7 +23,7 @@
       "required": ["type", "agent"],
       "additionalProperties": false,
       "properties": {
-        "type": { "type": "string", "enum": ["gemini-triggers"] },
+        "type": { "type": "string", "enum": ["gemini-triggers", "gemini-interactions"] },
         "agent": { "type": "string", "examples": ["antigravity-preview-09-2026"] }
       }
     },
@@ -34,7 +34,7 @@
         "time_zone": { "type": "string", "examples": ["America/Los_Angeles", "UTC"] },
         "model": { "type": "string", "examples": ["gemini-3.8-flash", "gemini-4-hydrogen", "gemini-3.5-flash-lite"] },
         "max_total_tokens": { "type": "integer", "minimum": 1 },
-        "execution_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 600 },
+        "execution_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
         "max_consecutive_failures": { "type": "integer", "minimum": 1 },
         "environment": { "type": "string" }
       }
