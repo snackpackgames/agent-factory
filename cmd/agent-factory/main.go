@@ -783,7 +783,7 @@ func runExec(args []string) error {
 	lastStatus := inter.Status
 	lastLog := time.Now()
 
-	for inter.Status == "" || inter.Status == "queued" || inter.Status == "in_progress" {
+	for isInteractionActive(inter.Status) {
 		if time.Now().After(deadline) {
 			fmt.Printf("Timeout reached (%ds); canceling interaction %s...\n", chosen.ExecutionTimeoutSeconds, inter.ID)
 			_ = client.CancelInteraction(ctx, inter.ID)
@@ -801,7 +801,7 @@ func runExec(args []string) error {
 		inter = updated
 		writeEnvIDFile(*writeEnvID, inter.EnvironmentID)
 
-		if maxCumulative > 0 && inter.Usage != nil && inter.Usage.TotalTokens > maxCumulative {
+		if shouldCancelForTokenCap(inter, maxCumulative) {
 			fmt.Printf("Cumulative token cap exceeded (%d > %d); canceling interaction %s...\n",
 				inter.Usage.TotalTokens, maxCumulative, inter.ID)
 			_ = client.CancelInteraction(ctx, inter.ID)
@@ -834,6 +834,10 @@ func runExec(args []string) error {
 		fmt.Printf("  usage:          input=%d cached=%d output=%d thought=%d total=%d\n",
 			inter.Usage.TotalInputTokens, inter.Usage.TotalCachedTokens,
 			inter.Usage.TotalOutputTokens, inter.Usage.TotalThoughtTokens, inter.Usage.TotalTokens)
+		if maxCumulative > 0 && inter.Usage.TotalTokens > maxCumulative {
+			fmt.Printf("  warning:        total tokens %d exceeded max_cumulative_tokens %d (reported after completion)\n",
+				inter.Usage.TotalTokens, maxCumulative)
+		}
 	}
 	if inter.Error != nil {
 		b, _ := json.Marshal(inter.Error)
@@ -851,6 +855,17 @@ func runExec(args []string) error {
 		return fmt.Errorf("interaction %s finished with non-completed status %q", inter.ID, inter.Status)
 	}
 	return nil
+}
+
+func isInteractionActive(status string) bool {
+	return status == "" || status == "queued" || status == "in_progress"
+}
+
+func shouldCancelForTokenCap(inter gemini.InteractionResponse, maxCumulative int64) bool {
+	return isInteractionActive(inter.Status) &&
+		maxCumulative > 0 &&
+		inter.Usage != nil &&
+		inter.Usage.TotalTokens > maxCumulative
 }
 
 func runInspect(args []string) error {
