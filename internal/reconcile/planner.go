@@ -40,6 +40,11 @@ type Plan struct {
 	FactoryName        string
 	Actions            []PlanAction
 	MissingCredentials []string
+	// Warnings are carried over from config loading (e.g. missing objective/verify).
+	Warnings []string
+	// WorstCaseDailyTokens and MaxDailyTokens summarise factory-wide spend.
+	WorstCaseDailyTokens int64
+	MaxDailyTokens       int64
 }
 
 // HasChanges returns true if any create, update, or delete would execute.
@@ -97,7 +102,10 @@ func ComputePlan(
 	prune bool,
 ) Plan {
 	plan := Plan{
-		FactoryName: loaded.Factory.Metadata.Name,
+		FactoryName:          loaded.Factory.Metadata.Name,
+		Warnings:             loaded.Warnings,
+		WorstCaseDailyTokens: loaded.WorstCaseDailyTokens,
+		MaxDailyTokens:       loaded.Factory.Guardrails.MaxDailyTokens,
 	}
 
 	credSet := make(map[string]bool, len(liveCreds))
@@ -383,6 +391,13 @@ func FormatPlanText(plan Plan) string {
 
 	fmt.Fprintf(&b, "\nPlan: %d to create, %d to update, %d to delete, %d unchanged, %d orphan.\n",
 		counts[ActionCreate], counts[ActionUpdate], counts[ActionDelete], counts[ActionUnchanged], counts[ActionOrphan])
+	fmt.Fprintf(&b, "Worst-case spend: %s\n", spendLine(plan))
+	if len(plan.Warnings) > 0 {
+		b.WriteString("\nWarnings:\n")
+		for _, w := range plan.Warnings {
+			fmt.Fprintf(&b, "  - %s\n", w)
+		}
+	}
 	return b.String()
 }
 
@@ -424,5 +439,21 @@ func FormatPlanMarkdown(plan Plan) string {
 
 	fmt.Fprintf(&b, "\n**Summary:** %d to create, %d to update, %d to delete, %d unchanged, %d orphan.\n",
 		counts[ActionCreate], counts[ActionUpdate], counts[ActionDelete], counts[ActionUnchanged], counts[ActionOrphan])
+	fmt.Fprintf(&b, "\n**Worst-case spend:** %s\n", spendLine(plan))
+	if len(plan.Warnings) > 0 {
+		fmt.Fprintf(&b, "\n<details><summary>%d warning(s)</summary>\n\n", len(plan.Warnings))
+		for _, w := range plan.Warnings {
+			fmt.Fprintf(&b, "- %s\n", w)
+		}
+		b.WriteString("\n</details>\n")
+	}
 	return b.String()
+}
+
+func spendLine(plan Plan) string {
+	line := fmt.Sprintf("%d tokens/day (runs/day x max_total_tokens over enabled automations, on a day every schedule fires)", plan.WorstCaseDailyTokens)
+	if plan.MaxDailyTokens > 0 {
+		line += fmt.Sprintf(", cap %d", plan.MaxDailyTokens)
+	}
+	return line
 }

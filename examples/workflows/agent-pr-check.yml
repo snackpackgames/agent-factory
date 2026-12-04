@@ -1,0 +1,38 @@
+name: Agent PR Check
+
+# Checks pull requests opened by agent-factory automations against the factory's
+# guardrails, read from the PR's *base* branch so a PR cannot loosen its own checks:
+#   - no changes under guardrails.frozen_paths
+#   - a valid result block (done_when, artifacts, provenance) when the automation declares a contract
+#   - the automation's verify commands and the factory's hidden_verify commands re-run green
+#
+# Uses `pull_request` (not `pull_request_target`), so PR code runs without repository secrets.
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check:
+    # Agent branches use guardrails.branch_root (default "af/"). PRs on other
+    # branches that carry a result block are also checked if you drop this filter.
+    if: startsWith(github.head_ref, 'af/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0   # check-pr reads guardrails from the base commit
+
+      # Set up whatever your verify commands need (toolchains, engine, caches) here.
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - uses: snackpackgames/agent-factory@main
+        with:
+          command: check-pr
+          comment_pr: "true"

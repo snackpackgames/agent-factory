@@ -71,6 +71,8 @@ func main() {
 		err = runEnv(args)
 	case "credentials":
 		err = runCredentials(args)
+	case "check-pr":
+		err = runCheckPR(args)
 	case "version", "-v", "--version":
 		fmt.Printf("agent-factory %s\n", version)
 		return
@@ -119,6 +121,7 @@ Commands:
   doctor           Inspect stored credentials, raw trigger schema, and run minimal interaction probes
   delete-triggers  Delete all live Gemini Triggers owned by this factory
   credentials      Manage write-only Gemini API credentials (list, create, rotate, delete)
+  check-pr         Check an agent PR against guardrails read from its base ref (offline)
   version          Print CLI version
 
 Environment:
@@ -143,6 +146,7 @@ func runValidate(args []string) error {
 	fs := flag.NewFlagSet("validate", flag.ExitOnError)
 	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
 	asJSON := fs.Bool("json", false, "Print compiled trigger payloads as JSON")
+	strict := fs.Bool("strict", false, "Treat warnings as errors (the agent-factory/v2 behavior)")
 	tplDirs := kvFlags{}
 	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (repeatable: name=/abs/path)")
 	if err := fs.Parse(args); err != nil {
@@ -152,6 +156,12 @@ func runValidate(args []string) error {
 	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
 	if err != nil {
 		return err
+	}
+	for _, w := range loaded.Warnings {
+		fmt.Fprintf(os.Stderr, "warning: %s\n", w)
+	}
+	if *strict && len(loaded.Warnings) > 0 {
+		return fmt.Errorf("%d warning(s) with --strict", len(loaded.Warnings))
 	}
 
 	if *asJSON {
@@ -175,8 +185,20 @@ func runValidate(args []string) error {
 		if !a.Enabled {
 			state = "paused"
 		}
-		fmt.Printf("  - %-28s schedule=%q (%s) model=%s max_tokens=%d state=%s prompt_sha=%s\n",
-			a.DisplayName, a.Schedule, a.TimeZone, a.Model, a.MaxTotalTokens, state, a.PromptSHA256[:8])
+		contract := "none"
+		if a.HasContract {
+			contract = "branch=" + a.BranchPrefix
+		}
+		fmt.Printf("  - %-28s schedule=%q (%s) model=%s max_tokens=%d runs/day<=%d state=%s prompt_sha=%s contract=%s\n",
+			a.DisplayName, a.Schedule, a.TimeZone, a.Model, a.MaxTotalTokens, a.RunsPerDay, state, a.PromptSHA256[:8], contract)
+	}
+	fmt.Printf("Worst-case spend: %d tokens/day across enabled automations", loaded.WorstCaseDailyTokens)
+	if m := loaded.Factory.Guardrails.MaxDailyTokens; m > 0 {
+		fmt.Printf(" (cap %d)", m)
+	}
+	fmt.Println()
+	if len(loaded.FrozenPaths) > 0 {
+		fmt.Printf("Frozen paths for agent PRs: %s\n", strings.Join(loaded.FrozenPaths, ", "))
 	}
 	return nil
 }

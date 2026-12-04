@@ -6,7 +6,7 @@ branding:
 
 inputs:
   command:
-    description: "Command to run: validate | plan | apply | run | exec | env-warm | status | doctor | inspect | delete-triggers"
+    description: "Command to run: validate | plan | apply | run | exec | env-warm | status | doctor | inspect | delete-triggers | check-pr"
     required: true
     default: "plan"
   dir:
@@ -41,8 +41,20 @@ inputs:
     description: "Pass --prune to plan/apply to delete orphaned triggers"
     required: false
     default: "false"
+  strict:
+    description: "Treat validate warnings (e.g. missing objective/verify) as errors"
+    required: false
+    default: "false"
+  base_ref:
+    description: "Base ref/SHA for check-pr (defaults to the pull_request event's base SHA). Requires actions/checkout with fetch-depth: 0"
+    required: false
+    default: ""
+  verify:
+    description: "For check-pr: re-run verify and hidden_verify commands (set 'false' to only run static checks)"
+    required: false
+    default: "true"
   comment_pr:
-    description: "Post Markdown plan diff on the current Pull Request (when command is 'plan')"
+    description: "Post Markdown plan diff (command 'plan') or PR check report (command 'check-pr') on the current Pull Request"
     required: false
     default: "true"
   gemini_api_key:
@@ -62,6 +74,9 @@ outputs:
   plan_markdown:
     description: "Rendered Markdown plan (populated when command is 'plan')"
     value: ${{ steps.exec.outputs.plan_markdown }}
+  check_markdown:
+    description: "Rendered Markdown PR check report (populated when command is 'check-pr')"
+    value: ${{ steps.exec.outputs.check_markdown }}
   environment_id:
     description: "Active Gemini Managed Agents environment_id (populated when command is 'exec' or 'env-warm')"
     value: ${{ steps.exec.outputs.environment_id }}
@@ -102,6 +117,9 @@ runs:
         INPUT_FRESH_ENVIRONMENT: ${{ inputs.fresh_environment }}
         INPUT_RESPECT_ENABLED: ${{ inputs.respect_enabled }}
         INPUT_PRUNE: ${{ inputs.prune }}
+        INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_BASE_REF: ${{ inputs.base_ref }}
+        INPUT_VERIFY: ${{ inputs.verify }}
       run: |
         set -euo pipefail
         BIN="${RUNNER_TEMP}/agent-factory"
@@ -131,7 +149,46 @@ runs:
         RC=0
         case "${INPUT_COMMAND}" in
           validate)
-            "$BIN" validate --dir "${INPUT_DIR}" || RC=$?
+            STRICT_FLAG=""
+            if [ "${INPUT_STRICT}" = "true" ]; then
+              STRICT_FLAG="--strict"
+            fi
+            "$BIN" validate --dir "${INPUT_DIR}" ${STRICT_FLAG} || RC=$?
+            ;;
+          check-pr)
+            if [ -z "${GITHUB_HEAD_REF:-}" ]; then
+              echo "check-pr runs on pull_request events only; nothing to check." >&2
+              exit 0
+            fi
+            BASE="${INPUT_BASE_REF}"
+            if [ -z "${BASE}" ]; then
+              BASE="$(jq -r '.pull_request.base.sha // empty' "${GITHUB_EVENT_PATH}")"
+            fi
+            if [ -z "${BASE}" ]; then
+              echo "Error: could not determine base ref; set inputs.base_ref" >&2
+              exit 2
+            fi
+            if ! git cat-file -e "${BASE}^{commit}" 2>/dev/null; then
+              git fetch --no-tags origin "${BASE}"
+            fi
+            BODY_FILE="${RUNNER_TEMP}/agent-factory-pr-body.md"
+            jq -r '.pull_request.body // ""' "${GITHUB_EVENT_PATH}" > "${BODY_FILE}"
+            CHECK_ARGS=(check-pr --dir "${INPUT_DIR}" --base "${BASE}" --head HEAD --branch "${GITHUB_HEAD_REF}" --body-file "${BODY_FILE}" --markdown)
+            if [ "${INPUT_VERIFY}" = "false" ]; then
+              CHECK_ARGS+=(--no-verify)
+            fi
+            CHECK_MD="$("$BIN" "${CHECK_ARGS[@]}")" || RC=$?
+            echo "$CHECK_MD"
+            # Random delimiter: CHECK_MD embeds output from PR code, which must not be able to end the block early.
+            DELIM="EOF_CHECK_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+            {
+              echo "check_markdown<<${DELIM}"
+              echo "$CHECK_MD"
+              echo "${DELIM}"
+            } >> "$GITHUB_OUTPUT"
+            if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+              echo "$CHECK_MD" >> "$GITHUB_STEP_SUMMARY"
+            fi
             ;;
           plan)
             PLAN_MD="$("$BIN" plan --dir "${INPUT_DIR}" --markdown ${PRUNE_FLAG})" || RC=$?
@@ -230,6 +287,27 @@ runs:
         set -euo pipefail
         MARKER="<!-- agent-factory-plan -->"
         BODY="${MARKER}"$'\n'"${PLAN_MD}"
+        EXISTING_ID="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+          --jq "[.[] | select(.body | startswith(\"${MARKER}\"))][0].id // empty")"
+        if [ -n "${EXISTING_ID}" ]; then
+          gh api -X PATCH "repos/${GITHUB_REPOSITORY}/issues/comments/${EXISTING_ID}" \
+            -f body="${BODY}" >/dev/null
+        else
+          gh api -X POST "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
+            -f body="${BODY}" >/dev/null
+        fi
+
+    - name: Comment PR check on PR
+      if: always() && inputs.command == 'check-pr' && inputs.comment_pr == 'true' && github.event_name == 'pull_request' && steps.exec.outputs.check_markdown != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github_token }}
+        CHECK_MD: ${{ steps.exec.outputs.check_markdown }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+      run: |
+        set -euo pipefail
+        MARKER="<!-- agent-factory-check -->"
+        BODY="${MARKER}"$'\n'"${CHECK_MD}"
         EXISTING_ID="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${PR_NUMBER}/comments" \
           --jq "[.[] | select(.body | startswith(\"${MARKER}\"))][0].id // empty")"
         if [ -n "${EXISTING_ID}" ]; then

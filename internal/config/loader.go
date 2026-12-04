@@ -59,17 +59,30 @@ func Load(factoryDir string, opts LoadOptions) (*LoadedFactory, error) {
 		return nil, err
 	}
 
-	automations, err := loadAutomations(absDir, factory, envs, opts)
+	frozen := factory.Guardrails.FrozenPaths
+	if frozen == nil {
+		frozen = append([]string(nil), DefaultFrozenPaths...)
+	}
+	branchRoot := firstNonEmpty(factory.Guardrails.BranchRoot, DefaultBranchRoot)
+
+	automations, err := loadAutomations(absDir, factory, envs, opts, frozen, branchRoot)
 	if err != nil {
 		return nil, err
 	}
 
-	return &LoadedFactory{
+	lf := &LoadedFactory{
 		RootDir:      absDir,
 		Factory:      factory,
 		Environments: envs,
 		Automations:  automations,
-	}, nil
+		FrozenPaths:  frozen,
+		BranchRoot:   branchRoot,
+		HiddenVerify: factory.Guardrails.HiddenVerify,
+	}
+	if err := lintFactory(lf, factory.Guardrails.MaxDailyTokens); err != nil {
+		return nil, fmt.Errorf("invalid factory.yaml: %w", err)
+	}
+	return lf, nil
 }
 
 func loadYAML[T any](path string) (T, error) {
@@ -107,7 +120,7 @@ func validateFactory(f Factory) error {
 	if f.Provider.Agent == "" {
 		return fmt.Errorf("provider.agent is required (e.g. antigravity-preview-09-2026)")
 	}
-	return nil
+	return validateGuardrails(f.Guardrails)
 }
 
 func loadEnvironments(dir string, declaredCreds map[string]CredentialRef) (map[string]Environment, error) {
@@ -190,6 +203,8 @@ func loadAutomations(
 	factory Factory,
 	envs map[string]Environment,
 	opts LoadOptions,
+	frozen []string,
+	branchRoot string,
 ) ([]ResolvedAutomation, error) {
 	dir := filepath.Join(factoryDir, "automations")
 	entries, err := os.ReadDir(dir)
@@ -209,7 +224,7 @@ func loadAutomations(
 		if err != nil {
 			return nil, fmt.Errorf("load automation %s: %w", path, err)
 		}
-		ra, err := resolveAutomation(factoryDir, path, factory, envs, auto, opts)
+		ra, err := resolveAutomation(factoryDir, path, factory, envs, auto, opts, frozen, branchRoot)
 		if err != nil {
 			return nil, fmt.Errorf("invalid automation %s: %w", path, err)
 		}
@@ -237,6 +252,8 @@ func resolveAutomation(
 	envs map[string]Environment,
 	auto Automation,
 	opts LoadOptions,
+	frozen []string,
+	branchRoot string,
 ) (ResolvedAutomation, error) {
 	var zero ResolvedAutomation
 	if auto.APIVersion != APIVersion {
@@ -248,8 +265,18 @@ func resolveAutomation(
 	if !nameRe.MatchString(auto.Metadata.Name) {
 		return zero, fmt.Errorf("metadata.name %q must match %s", auto.Metadata.Name, nameRe.String())
 	}
-	if err := validateCron(auto.Schedule); err != nil {
+	runsPerDay, err := RunsPerDay(auto.Schedule)
+	if err != nil {
 		return zero, fmt.Errorf("invalid schedule %q: %w", auto.Schedule, err)
+	}
+	if err := validateObjective(auto.Objective); err != nil {
+		return zero, err
+	}
+	if err := validateSteps("verify", auto.Verify); err != nil {
+		return zero, err
+	}
+	if err := validateOutput(auto.Output); err != nil {
+		return zero, err
 	}
 
 	enabled := true
@@ -320,8 +347,8 @@ func resolveAutomation(
 		return zero, fmt.Errorf("prompt: %w", err)
 	}
 
-	sum := sha256.Sum256([]byte(promptText))
-	return ResolvedAutomation{
+	sourceSum := sha256.Sum256([]byte(promptText))
+	ra := ResolvedAutomation{
 		DisplayName:             fmt.Sprintf("%s/%s", factory.Metadata.Name, auto.Metadata.Name),
 		Name:                    auto.Metadata.Name,
 		Description:             auto.Metadata.Description,
@@ -336,17 +363,25 @@ func resolveAutomation(
 		MaxConsecutiveFailures:  maxFailures,
 		EnvironmentName:         envName,
 		Environment:             env,
-		RenderedPrompt:          promptText,
-		PromptSHA256:            hex.EncodeToString(sum[:]),
-	}, nil
-}
-
-func validateCron(expr string) error {
-	fields := strings.Fields(expr)
-	if len(fields) != 5 {
-		return fmt.Errorf("expected 5-field cron expression, got %d fields", len(fields))
+		SourcePromptSHA256:      hex.EncodeToString(sourceSum[:]),
+		Objective:               auto.Objective,
+		Verify:                  auto.Verify,
+		BranchPrefix:            branchRoot + auto.Metadata.Name + "/",
+		RunsPerDay:              runsPerDay,
 	}
-	return nil
+	if auto.Output != nil {
+		ra.OutputArtifacts = auto.Output.Artifacts
+	}
+	// The contract is opt-in: automations without objective/verify/output keep their
+	// prompt byte-for-byte, so adopting this release does not replace live triggers.
+	ra.HasContract = auto.Objective != nil || len(auto.Verify) > 0 || auto.Output != nil
+	if ra.HasContract {
+		promptText += RenderContract(factory.Metadata.Name, ra, frozen)
+	}
+	sum := sha256.Sum256([]byte(promptText))
+	ra.RenderedPrompt = promptText
+	ra.PromptSHA256 = hex.EncodeToString(sum[:])
+	return ra, nil
 }
 
 func renderPrompt(
