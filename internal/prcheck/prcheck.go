@@ -1,0 +1,400 @@
+// Package prcheck evaluates an agent-authored pull request against the factory's
+// guardrails: frozen paths, the run-contract result block, and verify commands.
+package prcheck
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"os/exec"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/snackpackgames/agent-factory/internal/config"
+)
+
+// Level grades one finding.
+type Level string
+
+const (
+	Pass Level = "pass"
+	Warn Level = "warn"
+	Fail Level = "fail"
+)
+
+// Finding is one check outcome.
+type Finding struct {
+	Level   Level
+	Check   string
+	Message string
+	Detail  string // optional preformatted detail (e.g. command output tail)
+}
+
+// Criterion is one done_when entry reported by the agent.
+type Criterion struct {
+	Criterion string `json:"criterion"`
+	Met       bool   `json:"met"`
+	Evidence  string `json:"evidence"`
+}
+
+// VerifyOutcome is one verify command result reported by the agent.
+type VerifyOutcome struct {
+	Name     string `json:"name"`
+	ExitCode int    `json:"exit_code"`
+}
+
+// RunResult is the JSON result block agents append to PR descriptions.
+type RunResult struct {
+	Automation   string            `json:"automation"`
+	PromptSHA256 string            `json:"prompt_sha256"`
+	Model        string            `json:"model"`
+	DoneWhen     []Criterion       `json:"done_when"`
+	Verify       []VerifyOutcome   `json:"verify"`
+	Artifacts    map[string]string `json:"artifacts"`
+}
+
+// ParseResultBlock extracts the last result block from a PR body.
+// found is false when no block marker is present.
+func ParseResultBlock(body string) (res *RunResult, found bool, err error) {
+	idx := strings.LastIndex(body, config.ResultBlockMarker)
+	if idx < 0 {
+		return nil, false, nil
+	}
+	rest := body[idx+len(config.ResultBlockMarker):]
+	end := strings.Index(rest, "-->")
+	if end < 0 {
+		return nil, true, fmt.Errorf("result block is not closed with -->")
+	}
+	var r RunResult
+	if err := json.Unmarshal([]byte(strings.TrimSpace(rest[:end])), &r); err != nil {
+		return nil, true, fmt.Errorf("result block is not valid JSON: %w", err)
+	}
+	return &r, true, nil
+}
+
+// Input describes the PR under review. Loaded must come from the PR's base ref.
+type Input struct {
+	Loaded       *config.LoadedFactory
+	Branch       string
+	Body         string
+	ChangedFiles []string
+}
+
+// Report is the full evaluation of one PR.
+type Report struct {
+	IsAgentPR  bool
+	Automation *config.ResolvedAutomation
+	Findings   []Finding
+}
+
+// Failed reports whether any finding failed.
+func (r Report) Failed() bool {
+	for _, f := range r.Findings {
+		if f.Level == Fail {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *Report) add(l Level, check, msg string) {
+	r.Findings = append(r.Findings, Finding{Level: l, Check: check, Message: msg})
+}
+
+// Evaluate runs the static checks (everything except re-running verify commands).
+func Evaluate(in Input) Report {
+	lf := in.Loaded
+	var rep Report
+
+	res, hasBlock, blockErr := ParseResultBlock(in.Body)
+	// With branch_root disabled, only the result block marks a PR as agent-authored.
+	onAgentBranch := lf.BranchRoot != "" && strings.HasPrefix(in.Branch, lf.BranchRoot)
+	if !onAgentBranch && !hasBlock {
+		return rep
+	}
+	rep.IsAgentPR = true
+
+	// Identify the automation from the branch and/or the result block.
+	var fromBranch, fromBlock string
+	if onAgentBranch {
+		fromBranch, _, _ = strings.Cut(strings.TrimPrefix(in.Branch, lf.BranchRoot), "/")
+	}
+	if res != nil {
+		prefix := lf.Factory.Metadata.Name + "/"
+		if strings.HasPrefix(res.Automation, prefix) {
+			fromBlock = strings.TrimPrefix(res.Automation, prefix)
+		} else if res.Automation != "" {
+			rep.add(Fail, "provenance", fmt.Sprintf("result block names automation %q, which is not owned by factory %q", res.Automation, lf.Factory.Metadata.Name))
+		}
+	}
+	name := fromBranch
+	if name == "" {
+		name = fromBlock
+	}
+	if fromBranch != "" && fromBlock != "" && fromBranch != fromBlock {
+		rep.add(Fail, "provenance", fmt.Sprintf("branch says automation %q but result block says %q", fromBranch, fromBlock))
+	}
+	for i := range lf.Automations {
+		if lf.Automations[i].Name == name {
+			rep.Automation = &lf.Automations[i]
+			break
+		}
+	}
+	if rep.Automation == nil {
+		rep.add(Fail, "provenance", fmt.Sprintf("could not match this PR to a declared automation (branch %q)", in.Branch))
+	} else if p := rep.Automation.BranchPrefix; p != "" && !strings.HasPrefix(in.Branch, p) {
+		rep.add(Warn, "branch", fmt.Sprintf("branch %q does not use the automation's prefix %q", in.Branch, p))
+	}
+
+	checkFrozen(&rep, lf.FrozenPaths, in.ChangedFiles)
+
+	a := rep.Automation
+	switch {
+	case blockErr != nil:
+		rep.add(Fail, "result block", blockErr.Error())
+	case res == nil && a != nil && a.HasContract:
+		rep.add(Fail, "result block", "missing: the automation's run contract requires a result block at the end of the PR description")
+	case res == nil:
+		rep.add(Warn, "result block", "missing: the automation declares no objective/verify/output, so there is no contract to check")
+	default:
+		checkResult(&rep, a, res)
+	}
+	return rep
+}
+
+func checkFrozen(rep *Report, patterns, files []string) {
+	if len(patterns) == 0 {
+		return
+	}
+	var hits []string
+	for _, p := range patterns {
+		re, err := config.CompileGlob(p)
+		if err != nil {
+			rep.add(Fail, "frozen paths", fmt.Sprintf("invalid glob %q: %v", p, err))
+			continue
+		}
+		for _, f := range files {
+			if re.MatchString(f) {
+				hits = append(hits, f)
+			}
+		}
+	}
+	hits = uniqueSorted(hits)
+	if len(hits) > 0 {
+		rep.add(Fail, "frozen paths", "modifies frozen paths: "+strings.Join(hits, ", "))
+		return
+	}
+	rep.add(Pass, "frozen paths", fmt.Sprintf("%d changed file(s), none frozen", len(files)))
+}
+
+func checkResult(rep *Report, a *config.ResolvedAutomation, res *RunResult) {
+	if a == nil {
+		return
+	}
+	if res.PromptSHA256 != a.SourcePromptSHA256 {
+		rep.add(Warn, "provenance", fmt.Sprintf("run used prompt sha256 %s, base config is now %s (prompt changed since this run, or the agent misreported it)", short(res.PromptSHA256), short(a.SourcePromptSHA256)))
+	}
+	if res.Model != "" && res.Model != a.Model {
+		rep.add(Warn, "provenance", fmt.Sprintf("run reports model %q, base config declares %q", res.Model, a.Model))
+	}
+
+	if a.Objective != nil {
+		reported := map[string]Criterion{}
+		for _, c := range res.DoneWhen {
+			reported[strings.TrimSpace(c.Criterion)] = c
+		}
+		var missing, unmet []string
+		for _, want := range a.Objective.DoneWhen {
+			c, ok := reported[strings.TrimSpace(want)]
+			switch {
+			case !ok:
+				missing = append(missing, want)
+			case !c.Met:
+				unmet = append(unmet, want)
+			}
+		}
+		if len(missing) > 0 {
+			rep.add(Fail, "done_when", "not reported: "+strings.Join(missing, "; "))
+		}
+		if len(unmet) > 0 {
+			rep.add(Fail, "done_when", "reported as not met: "+strings.Join(unmet, "; "))
+		}
+		if len(missing) == 0 && len(unmet) == 0 {
+			rep.add(Pass, "done_when", fmt.Sprintf("all %d criteria reported met (self-reported)", len(a.Objective.DoneWhen)))
+		}
+	}
+
+	var selfFailed []string
+	for _, v := range res.Verify {
+		if v.ExitCode != 0 {
+			selfFailed = append(selfFailed, fmt.Sprintf("%s (exit %d)", v.Name, v.ExitCode))
+		}
+	}
+	if len(selfFailed) > 0 {
+		rep.add(Fail, "verify (self-reported)", "agent reported failures: "+strings.Join(selfFailed, ", "))
+	}
+
+	if len(a.OutputArtifacts) > 0 {
+		var missing []string
+		for _, k := range a.OutputArtifacts {
+			if strings.TrimSpace(res.Artifacts[k]) == "" {
+				missing = append(missing, k)
+			}
+		}
+		if len(missing) > 0 {
+			rep.add(Fail, "artifacts", "missing or empty: "+strings.Join(missing, ", "))
+		} else {
+			rep.add(Pass, "artifacts", "all required artifacts reported: "+strings.Join(a.OutputArtifacts, ", "))
+		}
+	}
+}
+
+// Runner executes one shell command in dir and returns combined output and exit code.
+type Runner func(ctx context.Context, dir, command string) (output string, exitCode int, err error)
+
+// ShellRunner runs commands with `sh -c`.
+func ShellRunner(ctx context.Context, dir, command string) (string, int, error) {
+	cmd := exec.CommandContext(ctx, "sh", "-c", command)
+	cmd.Dir = dir
+	var buf bytes.Buffer
+	cmd.Stdout = &buf
+	cmd.Stderr = &buf
+	err := cmd.Run()
+	if err != nil {
+		if ee, ok := err.(*exec.ExitError); ok {
+			return buf.String(), ee.ExitCode(), nil
+		}
+		return buf.String(), -1, err
+	}
+	return buf.String(), 0, nil
+}
+
+// RunVerify re-runs the automation's verify commands and the factory's hidden checks.
+// Hidden check commands are never echoed, only their names and outcomes.
+func RunVerify(ctx context.Context, rep *Report, hidden []config.VerifyStep, dir string, timeout time.Duration, run Runner) {
+	if !rep.IsAgentPR {
+		return
+	}
+	type step struct {
+		config.VerifyStep
+		hidden bool
+	}
+	var steps []step
+	if rep.Automation != nil {
+		for _, s := range rep.Automation.Verify {
+			steps = append(steps, step{s, false})
+		}
+	}
+	for _, s := range hidden {
+		steps = append(steps, step{s, true})
+	}
+	for _, s := range steps {
+		check := "verify: " + s.Name
+		if s.hidden {
+			check = "hidden check: " + s.Name
+		}
+		sctx, cancel := context.WithTimeout(ctx, timeout)
+		out, code, err := run(sctx, dir, s.Run)
+		timedOut := sctx.Err() == context.DeadlineExceeded
+		cancel()
+		f := Finding{Check: check, Level: Pass, Message: "exit 0"}
+		switch {
+		case timedOut:
+			f.Level, f.Message = Fail, fmt.Sprintf("timed out after %s", timeout)
+		case err != nil:
+			f.Level, f.Message = Fail, "could not run: "+err.Error()
+		case code != 0:
+			f.Level, f.Message = Fail, fmt.Sprintf("exit %d", code)
+		}
+		if f.Level == Fail && !s.hidden {
+			f.Detail = tail(out, 40)
+		}
+		rep.Findings = append(rep.Findings, f)
+	}
+}
+
+// FormatMarkdown renders the report as a PR comment.
+func FormatMarkdown(rep Report) string {
+	var b strings.Builder
+	b.WriteString("### Agent Factory PR check\n\n")
+	if !rep.IsAgentPR {
+		b.WriteString("Not an agent PR (no agent branch prefix and no result block). Nothing to check.\n")
+		return b.String()
+	}
+	if rep.Automation != nil {
+		fmt.Fprintf(&b, "Automation: `%s` · model `%s` · prompt `sha256:%s`\n\n", rep.Automation.DisplayName, rep.Automation.Model, short(rep.Automation.SourcePromptSHA256))
+	}
+	verdict := "✅ All checks passed."
+	if rep.Failed() {
+		verdict = "❌ Failed. Do not merge until the failures below are resolved."
+	}
+	b.WriteString(verdict + "\n\n| Result | Check | Details |\n| :--- | :--- | :--- |\n")
+	for _, f := range rep.Findings {
+		icon := map[Level]string{Pass: "✅ pass", Warn: "⚠️ warn", Fail: "❌ fail"}[f.Level]
+		fmt.Fprintf(&b, "| %s | %s | %s |\n", icon, f.Check, strings.ReplaceAll(f.Message, "|", `\|`))
+	}
+	for _, f := range rep.Findings {
+		if f.Detail != "" {
+			fmt.Fprintf(&b, "\n<details><summary>%s output (last lines)</summary>\n\n```\n%s\n```\n</details>\n", f.Check, f.Detail)
+		}
+	}
+	return b.String()
+}
+
+// FormatText renders the report for a terminal.
+func FormatText(rep Report) string {
+	var b strings.Builder
+	if !rep.IsAgentPR {
+		return "Not an agent PR (no agent branch prefix and no result block). Nothing to check.\n"
+	}
+	if rep.Automation != nil {
+		fmt.Fprintf(&b, "Agent PR from %s\n", rep.Automation.DisplayName)
+	}
+	for _, f := range rep.Findings {
+		fmt.Fprintf(&b, "[%s] %s: %s\n", f.Level, f.Check, f.Message)
+		if f.Detail != "" {
+			for _, line := range strings.Split(f.Detail, "\n") {
+				fmt.Fprintf(&b, "    %s\n", line)
+			}
+		}
+	}
+	if rep.Failed() {
+		b.WriteString("\nResult: FAILED\n")
+	} else {
+		b.WriteString("\nResult: passed\n")
+	}
+	return b.String()
+}
+
+func short(s string) string {
+	if len(s) > 8 {
+		return s[:8]
+	}
+	if s == "" {
+		return "(none)"
+	}
+	return s
+}
+
+func tail(s string, n int) string {
+	lines := strings.Split(strings.TrimRight(s, "\n"), "\n")
+	if len(lines) > n {
+		lines = lines[len(lines)-n:]
+	}
+	return strings.Join(lines, "\n")
+}
+
+func uniqueSorted(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

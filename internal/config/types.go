@@ -12,6 +12,30 @@ type Factory struct {
 	Defaults    DefaultsConfig    `yaml:"defaults"`
 	Templates   map[string]string `yaml:"templates,omitempty"`
 	Credentials []CredentialRef   `yaml:"credentials,omitempty"`
+	Guardrails  GuardrailsConfig  `yaml:"guardrails,omitempty"`
+}
+
+// GuardrailsConfig holds factory-wide anchors that agent PRs are checked against.
+// They are enforced by `agent-factory check-pr`, which always reads them from the
+// PR's base ref so an agent cannot weaken them in the PR under review.
+type GuardrailsConfig struct {
+	// FrozenPaths are globs (supporting **) an agent PR must not modify.
+	// nil means DefaultFrozenPaths; an explicit empty list disables the check.
+	FrozenPaths []string `yaml:"frozen_paths,omitempty"`
+	// HiddenVerify commands are re-run on every agent PR but never rendered into prompts.
+	HiddenVerify []VerifyStep `yaml:"hidden_verify,omitempty"`
+	// BranchRoot prefixes every agent branch; each automation gets <root><name>/.
+	// nil means DefaultBranchRoot. An explicit "" disables branch prefixes for repos
+	// with their own branch conventions; agent PRs are then identified by result block only.
+	BranchRoot *string `yaml:"branch_root,omitempty"`
+	// MaxDailyTokens optionally caps the factory-wide worst-case token spend per day.
+	MaxDailyTokens int64 `yaml:"max_daily_tokens,omitempty"`
+}
+
+// VerifyStep is one named shell command that must exit 0.
+type VerifyStep struct {
+	Name string `yaml:"name" json:"name"`
+	Run  string `yaml:"run" json:"run"`
 }
 
 type FactoryMetadata struct {
@@ -91,6 +115,23 @@ type Automation struct {
 	Environment string             `yaml:"environment,omitempty"`
 	Runtime     RuntimeConfig      `yaml:"runtime,omitempty"`
 	Prompt      PromptConfig       `yaml:"prompt"`
+	Objective   *ObjectiveConfig   `yaml:"objective,omitempty"`
+	Verify      []VerifyStep       `yaml:"verify,omitempty"`
+	Output      *OutputConfig      `yaml:"output,omitempty"`
+}
+
+// ObjectiveConfig states what the automation is for and what "done" means.
+type ObjectiveConfig struct {
+	Goal       string   `yaml:"goal" json:"goal"`
+	DoneWhen   []string `yaml:"done_when" json:"done_when"`
+	OutOfScope []string `yaml:"out_of_scope,omitempty" json:"out_of_scope,omitempty"`
+}
+
+// OutputConfig declares what the agent must report in its PR result block.
+type OutputConfig struct {
+	// Artifacts are keys that must be present and non-empty in the result block's
+	// "artifacts" object (e.g. build_url, playtest_video).
+	Artifacts []string `yaml:"artifacts,omitempty" json:"artifacts,omitempty"`
 }
 
 type AutomationMetadata struct {
@@ -131,6 +172,20 @@ type ResolvedAutomation struct {
 	Environment             Environment
 	RenderedPrompt          string
 	PromptSHA256            string
+
+	// SourcePromptSHA256 hashes the prompt before the run contract is appended.
+	// It is what agents echo back in their PR result block for provenance.
+	SourcePromptSHA256 string
+	Objective          *ObjectiveConfig
+	Verify             []VerifyStep
+	OutputArtifacts    []string
+	// HasContract is true when objective, verify, or output is declared and the
+	// run contract was appended to the prompt.
+	HasContract bool
+	// BranchPrefix is the branch prefix this automation's PRs must use.
+	BranchPrefix string
+	// RunsPerDay is the worst-case number of scheduled runs on a matching day.
+	RunsPerDay int
 }
 
 // LoadedFactory holds the full validated factory graph.
@@ -139,4 +194,13 @@ type LoadedFactory struct {
 	Factory      Factory
 	Environments map[string]Environment
 	Automations  []ResolvedAutomation
+
+	// FrozenPaths, BranchRoot, and HiddenVerify are the effective guardrails.
+	FrozenPaths  []string
+	BranchRoot   string
+	HiddenVerify []VerifyStep
+	// WorstCaseDailyTokens sums RunsPerDay * MaxTotalTokens over enabled automations.
+	WorstCaseDailyTokens int64
+	// Warnings are non-fatal findings (fatal under `validate --strict`).
+	Warnings []string
 }

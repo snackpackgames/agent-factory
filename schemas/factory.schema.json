@@ -57,6 +57,45 @@
           "description": { "type": "string" }
         }
       }
+    },
+    "guardrails": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Anchors enforced on agent PRs by `agent-factory check-pr`, always read from the PR's base ref.",
+      "properties": {
+        "frozen_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Globs (supporting **) an agent PR must not modify. Defaults to [.agent-factory/**, .github/workflows/**]; an explicit empty list disables the check."
+        },
+        "hidden_verify": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/verifyStep" },
+          "description": "Commands re-run on every agent PR but never rendered into prompts. Keep any scripts they call under frozen_paths."
+        },
+        "branch_root": {
+          "type": "string",
+          "pattern": "^([A-Za-z0-9._/-]+/)?$",
+          "default": "af/",
+          "description": "Prefix for agent branches; each automation uses <branch_root><automation>/. Set \"\" to keep the repo's own branch conventions and identify agent PRs by their result block only."
+        },
+        "max_daily_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Fail validation when the worst-case daily spend (runs/day x max_total_tokens over enabled automations) exceeds this."
+        }
+      }
+    }
+  },
+  "$defs": {
+    "verifyStep": {
+      "type": "object",
+      "required": ["name", "run"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+        "run": { "type": "string", "minLength": 1, "description": "Shell command run from the repository root; must exit 0." }
+      }
     }
   }
 }

@@ -1,0 +1,42 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: backlog-fixit
+  description: Fix one small, well-specified issue per weeknight and open a PR
+
+enabled: true
+schedule: "0 3 * * 1-5"
+environment: default
+
+runtime:
+  max_total_tokens: 400000
+  execution_timeout_seconds: 600
+
+prompt:
+  inline: |
+    Reset /workspace/repo to origin/main. Pick the oldest open issue labeled
+    `agent-fixit` that nobody is assigned to, fix it, and open a pull request
+    that links the issue. Handle exactly one issue per run.
+
+# Declaring objective/verify/output appends the run contract to the prompt:
+# goal, done criteria, the commands to run before opening a PR, the branch
+# prefix (af/backlog-fixit/), frozen paths, and the JSON result block the PR
+# description must end with. `agent-factory check-pr` checks all of it.
+objective:
+  goal: Resolve one `agent-fixit` issue with the smallest change that fixes it.
+  done_when:
+    - The issue's reproduction steps no longer reproduce the problem.
+    - A regression test that fails before the fix and passes after it is included.
+  out_of_scope:
+    - Refactors, renames, or formatting outside the lines the fix needs.
+    - Dependency upgrades.
+
+verify:
+  - name: test
+    run: go test ./...
+  - name: vet
+    run: go vet ./...
+
+output:
+  artifacts: [issue_url]

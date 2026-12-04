@@ -1,0 +1,117 @@
+package main
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/snackpackgames/agent-factory/internal/config"
+	"github.com/snackpackgames/agent-factory/internal/prcheck"
+)
+
+// runCheckPR evaluates an agent PR against guardrails loaded from the PR's base ref,
+// so the PR under review cannot weaken the checks applied to it.
+func runCheckPR(args []string) error {
+	fs := flag.NewFlagSet("check-pr", flag.ExitOnError)
+	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory, relative to the repository root")
+	base := fs.String("base", "", "Base git ref or SHA of the PR (guardrails are read from here) [required]")
+	head := fs.String("head", "HEAD", "Head git ref or SHA of the PR")
+	branch := fs.String("branch", "", "PR head branch name [required]")
+	bodyFile := fs.String("body-file", "", "File containing the PR description ('-' for stdin)")
+	markdown := fs.Bool("markdown", false, "Format output as GitHub-flavored Markdown")
+	noVerify := fs.Bool("no-verify", false, "Skip re-running verify and hidden_verify commands")
+	verifyTimeout := fs.Duration("verify-timeout", 20*time.Minute, "Timeout per verify command")
+	tplDirs := kvFlags{}
+	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	if *base == "" || *branch == "" {
+		return fmt.Errorf("--base and --branch are required")
+	}
+
+	body := ""
+	switch *bodyFile {
+	case "":
+	case "-":
+		b, err := io.ReadAll(os.Stdin)
+		if err != nil {
+			return fmt.Errorf("read PR body from stdin: %w", err)
+		}
+		body = string(b)
+	default:
+		b, err := os.ReadFile(*bodyFile)
+		if err != nil {
+			return fmt.Errorf("read PR body: %w", err)
+		}
+		body = string(b)
+	}
+
+	repoRoot, err := gitOutput("", "rev-parse", "--show-toplevel")
+	if err != nil {
+		return fmt.Errorf("check-pr must run inside a git checkout: %w", err)
+	}
+	repoRoot = strings.TrimSpace(repoRoot)
+
+	baseTree, err := os.MkdirTemp("", "agent-factory-base-")
+	if err != nil {
+		return err
+	}
+	if _, err := gitOutput(repoRoot, "worktree", "add", "--detach", baseTree, *base); err != nil {
+		os.RemoveAll(baseTree)
+		return fmt.Errorf("check out base ref %s (fetch full history, e.g. actions/checkout fetch-depth: 0): %w", *base, err)
+	}
+	defer func() {
+		_, _ = gitOutput(repoRoot, "worktree", "remove", "--force", baseTree)
+		os.RemoveAll(baseTree)
+	}()
+
+	loaded, err := config.Load(filepath.Join(baseTree, *dir), config.LoadOptions{TemplateDirs: tplDirs})
+	if err != nil {
+		return fmt.Errorf("load guardrails from base ref %s: %w", *base, err)
+	}
+
+	diff, err := gitOutput(repoRoot, "diff", "--name-only", *base+"..."+*head)
+	if err != nil {
+		return fmt.Errorf("list changed files: %w", err)
+	}
+	var changed []string
+	for _, line := range strings.Split(diff, "\n") {
+		if l := strings.TrimSpace(line); l != "" {
+			changed = append(changed, l)
+		}
+	}
+
+	rep := prcheck.Evaluate(prcheck.Input{Loaded: loaded, Branch: *branch, Body: body, ChangedFiles: changed})
+	if !*noVerify {
+		prcheck.RunVerify(context.Background(), &rep, loaded.HiddenVerify, repoRoot, *verifyTimeout, prcheck.ShellRunner)
+	}
+
+	if *markdown {
+		fmt.Print(prcheck.FormatMarkdown(rep))
+	} else {
+		fmt.Print(prcheck.FormatText(rep))
+	}
+	if rep.Failed() {
+		return &exitCodeError{code: 1}
+	}
+	return nil
+}
+
+func gitOutput(dir string, args ...string) (string, error) {
+	cmd := exec.Command("git", args...)
+	if dir != "" {
+		cmd.Dir = dir
+	}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	}
+	return string(out), nil
+}

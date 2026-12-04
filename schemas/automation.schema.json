@@ -47,6 +47,42 @@
           "additionalProperties": { "type": "string" }
         }
       }
+    },
+    "objective": {
+      "type": "object",
+      "required": ["goal", "done_when"],
+      "additionalProperties": false,
+      "description": "What the automation is for and what done means; rendered into the run contract. Missing objective warns in v1 and is required in v2.",
+      "properties": {
+        "goal": { "type": "string", "minLength": 1 },
+        "done_when": { "type": "array", "minItems": 1, "items": { "type": "string", "minLength": 1 } },
+        "out_of_scope": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      }
+    },
+    "verify": {
+      "type": "array",
+      "description": "Commands the agent must run green before opening a PR; `check-pr` re-runs them from the base config. Missing verify warns in v1 and is required in v2.",
+      "items": {
+        "type": "object",
+        "required": ["name", "run"],
+        "additionalProperties": false,
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+          "run": { "type": "string", "minLength": 1, "description": "Shell command run from the repository root; must exit 0." }
+        }
+      }
+    },
+    "output": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "artifacts": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
+          "description": "Keys that must be present and non-empty in the PR result block's artifacts object (e.g. build_url, playtest_video)."
+        }
+      }
     }
   }
 }
