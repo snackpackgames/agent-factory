@@ -274,3 +274,32 @@ func TestCompileGlob(t *testing.T) {
 		}
 	}
 }
+
+func TestBranchRootDisabled(t *testing.T) {
+	f := contractFactoryYAML + "guardrails:\n  branch_root: \"\"\n"
+	dir := writeFactory(t, f, map[string]string{"fixit": contractAutomationYAML}, nil)
+	lf, err := Load(dir, LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	a := findAutomation(t, lf, "fixit")
+	if lf.BranchRoot != "" || a.BranchPrefix != "" {
+		t.Fatalf("want prefixes disabled, got root=%q prefix=%q", lf.BranchRoot, a.BranchPrefix)
+	}
+	if strings.Contains(a.RenderedPrompt, "must start with") {
+		t.Errorf("contract should not demand a branch prefix:\n%s", a.RenderedPrompt)
+	}
+	if !strings.Contains(a.RenderedPrompt, "repository's own conventions") || !strings.Contains(a.RenderedPrompt, ResultBlockMarker) {
+		t.Errorf("contract should defer to repo conventions and still require the result block:\n%s", a.RenderedPrompt)
+	}
+
+	// Unset still means the default.
+	dir = writeFactory(t, contractFactoryYAML, map[string]string{"fixit": contractAutomationYAML}, nil)
+	lf, err = Load(dir, LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if lf.BranchRoot != DefaultBranchRoot {
+		t.Fatalf("unset branch_root = %q, want %q", lf.BranchRoot, DefaultBranchRoot)
+	}
+}

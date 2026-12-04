@@ -188,6 +188,9 @@ func runValidate(args []string) error {
 		contract := "none"
 		if a.HasContract {
 			contract = "branch=" + a.BranchPrefix
+			if a.BranchPrefix == "" {
+				contract = "result-block-only"
+			}
 		}
 		fmt.Printf("  - %-28s schedule=%q (%s) model=%s max_tokens=%d runs/day<=%d state=%s prompt_sha=%s contract=%s\n",
 			a.DisplayName, a.Schedule, a.TimeZone, a.Model, a.MaxTotalTokens, a.RunsPerDay, state, a.PromptSHA256[:8], contract)

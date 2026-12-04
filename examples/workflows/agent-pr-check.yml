@@ -18,8 +18,8 @@ permissions:
 
 jobs:
   check:
-    # Agent branches use guardrails.branch_root (default "af/"). PRs on other
-    # branches that carry a result block are also checked if you drop this filter.
+    # Agent branches use guardrails.branch_root (default "af/"). With branch_root: ""
+    # remove this filter: check-pr then skips any PR without a result block by itself.
     if: startsWith(github.head_ref, 'af/')
     runs-on: ubuntu-latest
     steps:

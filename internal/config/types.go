@@ -25,7 +25,9 @@ type GuardrailsConfig struct {
 	// HiddenVerify commands are re-run on every agent PR but never rendered into prompts.
 	HiddenVerify []VerifyStep `yaml:"hidden_verify,omitempty"`
 	// BranchRoot prefixes every agent branch; each automation gets <root><name>/.
-	BranchRoot string `yaml:"branch_root,omitempty"`
+	// nil means DefaultBranchRoot. An explicit "" disables branch prefixes for repos
+	// with their own branch conventions; agent PRs are then identified by result block only.
+	BranchRoot *string `yaml:"branch_root,omitempty"`
 	// MaxDailyTokens optionally caps the factory-wide worst-case token spend per day.
 	MaxDailyTokens int64 `yaml:"max_daily_tokens,omitempty"`
 }

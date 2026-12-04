@@ -161,6 +161,8 @@ guardrails:
   max_daily_tokens: 2000000         # validate fails if worst-case daily spend exceeds this
 ```
 
+If the repo has its own branch conventions (e.g. `feature/` or `fix/`), set `branch_root: ""`. The contract then tells the agent to follow those conventions, and `check-pr` identifies agent PRs by their result block alone, so a PR without one is never treated as an agent PR. Drop the example workflow's `startsWith(github.head_ref, 'af/')` filter in that case.
+
 `validate` and `plan` also report:
 - the **worst-case daily token spend**: runs/day × `max_total_tokens` over enabled automations;
 - a warning when two enabled automations share a **persistent** environment, since they can see each other's files and caches.

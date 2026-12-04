@@ -63,7 +63,10 @@ func Load(factoryDir string, opts LoadOptions) (*LoadedFactory, error) {
 	if frozen == nil {
 		frozen = append([]string(nil), DefaultFrozenPaths...)
 	}
-	branchRoot := firstNonEmpty(factory.Guardrails.BranchRoot, DefaultBranchRoot)
+	branchRoot := DefaultBranchRoot
+	if factory.Guardrails.BranchRoot != nil {
+		branchRoot = strings.TrimSpace(*factory.Guardrails.BranchRoot)
+	}
 
 	automations, err := loadAutomations(absDir, factory, envs, opts, frozen, branchRoot)
 	if err != nil {
@@ -366,8 +369,10 @@ func resolveAutomation(
 		SourcePromptSHA256:      hex.EncodeToString(sourceSum[:]),
 		Objective:               auto.Objective,
 		Verify:                  auto.Verify,
-		BranchPrefix:            branchRoot + auto.Metadata.Name + "/",
 		RunsPerDay:              runsPerDay,
+	}
+	if branchRoot != "" {
+		ra.BranchPrefix = branchRoot + auto.Metadata.Name + "/"
 	}
 	if auto.Output != nil {
 		ra.OutputArtifacts = auto.Output.Artifacts

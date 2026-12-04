@@ -25,6 +25,12 @@ func mustWrite(t *testing.T, path, content string) {
 
 func loadFixture(t *testing.T) *config.LoadedFactory {
 	t.Helper()
+	return loadFixtureWith(t, "")
+}
+
+// loadFixtureWith appends extraGuardrails (indented guardrails keys) to the factory YAML.
+func loadFixtureWith(t *testing.T, extraGuardrails string) *config.LoadedFactory {
+	t.Helper()
 	dir := t.TempDir()
 	mustWrite(t, filepath.Join(dir, "factory.yaml"), `
 apiVersion: agent-factory/v1
@@ -46,7 +52,7 @@ guardrails:
   hidden_verify:
     - name: secret-smoke
       run: ./hidden.sh
-`)
+`+extraGuardrails)
 	mustWrite(t, filepath.Join(dir, "environments/default.yaml"), `
 apiVersion: agent-factory/v1
 kind: Environment
@@ -269,5 +275,40 @@ func TestRunVerifySkipsNonAgentPR(t *testing.T) {
 	})
 	if called {
 		t.Fatal("verify should not run for non-agent PRs")
+	}
+}
+
+func TestBranchRootDisabledUsesResultBlockOnly(t *testing.T) {
+	lf := loadFixtureWith(t, "  branch_root: \"\"\n")
+	if lf.BranchRoot != "" {
+		t.Fatalf("BranchRoot = %q, want disabled", lf.BranchRoot)
+	}
+
+	// Without a result block, no branch name makes a PR an agent PR.
+	for _, br := range []string{"feature/12-fix", "af/fixit/x", "main"} {
+		rep := Evaluate(Input{Loaded: lf, Branch: br, Body: "no block", ChangedFiles: []string{".agent-factory/factory.yaml"}})
+		if rep.IsAgentPR {
+			t.Errorf("branch %q without a result block should not be an agent PR", br)
+		}
+	}
+
+	// A repo-convention branch with a valid block is checked and passes cleanly.
+	rep := Evaluate(Input{Loaded: lf, Branch: "feature/12-fix", Body: body(t, goodResult(lf)), ChangedFiles: []string{"src/a.go"}})
+	if !rep.IsAgentPR || rep.Automation == nil || rep.Automation.Name != "fixit" {
+		t.Fatalf("expected agent PR for fixit: %s", FormatText(rep))
+	}
+	if rep.Failed() {
+		t.Fatalf("expected pass: %s", FormatText(rep))
+	}
+	for _, f := range rep.Findings {
+		if f.Check == "branch" {
+			t.Errorf("no branch warning expected when prefixes are disabled: %+v", f)
+		}
+	}
+
+	// Frozen paths still apply.
+	rep = Evaluate(Input{Loaded: lf, Branch: "feature/12-fix", Body: body(t, goodResult(lf)), ChangedFiles: []string{"pkg/a_test.go"}})
+	if levels(rep)["frozen paths"] != Fail {
+		t.Fatalf("frozen paths should still fail: %s", FormatText(rep))
 	}
 }

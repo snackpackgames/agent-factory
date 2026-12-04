@@ -69,8 +69,10 @@ func validateGuardrails(g GuardrailsConfig) error {
 	if err := validateSteps("guardrails.hidden_verify", g.HiddenVerify); err != nil {
 		return err
 	}
-	if g.BranchRoot != "" && !branchRootRe.MatchString(g.BranchRoot) {
-		return fmt.Errorf("guardrails.branch_root %q must be a branch-safe prefix ending in \"/\" (e.g. af/)", g.BranchRoot)
+	if g.BranchRoot != nil {
+		if r := strings.TrimSpace(*g.BranchRoot); r != "" && !branchRootRe.MatchString(r) {
+			return fmt.Errorf("guardrails.branch_root %q must be a branch-safe prefix ending in \"/\" (e.g. af/), or \"\" to disable branch prefixes", r)
+		}
 	}
 	if g.MaxDailyTokens < 0 {
 		return fmt.Errorf("guardrails.max_daily_tokens must be >= 0")
@@ -223,7 +225,11 @@ func RenderContract(factoryName string, a ResolvedAutomation, frozen []string) s
 	}
 
 	b.WriteString("\n### Pull request requirements\n\n")
-	fmt.Fprintf(&b, "- The branch name must start with `%s`.\n", a.BranchPrefix)
+	if a.BranchPrefix != "" {
+		fmt.Fprintf(&b, "- The branch name must start with `%s`.\n", a.BranchPrefix)
+	} else {
+		b.WriteString("- Name the branch by this repository's own conventions. The result block below is how this pull request is matched to the automation, so it is required.\n")
+	}
 	if len(frozen) > 0 {
 		quoted := make([]string, len(frozen))
 		for i, f := range frozen {

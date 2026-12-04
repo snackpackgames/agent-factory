@@ -75,9 +75,9 @@
         },
         "branch_root": {
           "type": "string",
-          "pattern": "^[A-Za-z0-9._/-]+/$",
+          "pattern": "^([A-Za-z0-9._/-]+/)?$",
           "default": "af/",
-          "description": "Prefix for agent branches; each automation uses <branch_root><automation>/."
+          "description": "Prefix for agent branches; each automation uses <branch_root><automation>/. Set \"\" to keep the repo's own branch conventions and identify agent PRs by their result block only."
         },
         "max_daily_tokens": {
           "type": "integer",

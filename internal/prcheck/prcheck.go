@@ -109,7 +109,8 @@ func Evaluate(in Input) Report {
 	var rep Report
 
 	res, hasBlock, blockErr := ParseResultBlock(in.Body)
-	onAgentBranch := strings.HasPrefix(in.Branch, lf.BranchRoot)
+	// With branch_root disabled, only the result block marks a PR as agent-authored.
+	onAgentBranch := lf.BranchRoot != "" && strings.HasPrefix(in.Branch, lf.BranchRoot)
 	if !onAgentBranch && !hasBlock {
 		return rep
 	}
@@ -143,10 +144,8 @@ func Evaluate(in Input) Report {
 	}
 	if rep.Automation == nil {
 		rep.add(Fail, "provenance", fmt.Sprintf("could not match this PR to a declared automation (branch %q)", in.Branch))
-	} else {
-		if !strings.HasPrefix(in.Branch, rep.Automation.BranchPrefix) {
-			rep.add(Warn, "branch", fmt.Sprintf("branch %q does not use the automation's prefix %q", in.Branch, rep.Automation.BranchPrefix))
-		}
+	} else if p := rep.Automation.BranchPrefix; p != "" && !strings.HasPrefix(in.Branch, p) {
+		rep.add(Warn, "branch", fmt.Sprintf("branch %q does not use the automation's prefix %q", in.Branch, p))
 	}
 
 	checkFrozen(&rep, lf.FrozenPaths, in.ChangedFiles)
