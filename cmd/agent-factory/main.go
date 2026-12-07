@@ -52,6 +52,8 @@ func main() {
 	switch cmd {
 	case "validate":
 		err = runValidate(args)
+	case "render":
+		err = runRender(args)
 	case "plan":
 		err = runPlan(args)
 	case "apply":
@@ -114,6 +116,7 @@ Usage:
 
 Commands:
   validate         Validate .agent-factory/ YAML files and render templates offline
+  render           Render compiled prompt + run contract (stdout, JSON, bootstrap, or --out-dir)
   plan             Diff .agent-factory/ YAML against live Gemini Triggers (no changes)
   apply            Reconcile live Gemini Triggers to match .agent-factory/ YAML
   run              Fire a live Gemini Trigger immediately by automation name
@@ -137,6 +140,26 @@ Environment:
 `)
 }
 
+type providerFlags struct {
+	dir          *string
+	providerName *string
+	tplDirs      kvFlags
+}
+
+func addProviderFlags(fs *flag.FlagSet, dirUsage, provUsage string) providerFlags {
+	pf := providerFlags{
+		dir:          fs.String("dir", ".agent-factory", dirUsage),
+		providerName: fs.String("provider", "", provUsage),
+		tplDirs:      kvFlags{},
+	}
+	fs.Var(pf.tplDirs, "template-dir", "Override a template scheme with a local directory (repeatable: name=path)")
+	return pf
+}
+
+func (pf providerFlags) client() (*gemini.Client, error) {
+	return clientForOptionalProvider(*pf.dir, *pf.providerName, pf.tplDirs)
+}
+
 func newClientFromEnv() (*gemini.Client, error) {
 	return provider.NewGeminiClient("", config.ProviderConfig{})
 }
@@ -158,21 +181,18 @@ func clientForOptionalProvider(dir, providerName string, tplDirs kvFlags) (*gemi
 
 func runValidate(args []string) error {
 	fs := flag.NewFlagSet("validate", flag.ExitOnError)
-	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
-	providerFlag := fs.String("provider", "", "Filter output to a single named provider")
+	pf := addProviderFlags(fs, "Path to .agent-factory directory", "Filter output to a single named provider")
 	asJSON := fs.Bool("json", false, "Print compiled trigger payloads as JSON")
 	strict := fs.Bool("strict", false, "Treat warnings as errors (the agent-factory/v2 behavior)")
-	tplDirs := kvFlags{}
-	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (repeatable: name=/abs/path)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	loaded, err := config.Load(*pf.dir, config.LoadOptions{TemplateDirs: pf.tplDirs})
 	if err != nil {
 		return err
 	}
-	filterProv := strings.TrimSpace(*providerFlag)
+	filterProv := strings.TrimSpace(*pf.providerName)
 	if filterProv != "" {
 		if _, ok := loaded.Providers[filterProv]; !ok {
 			return fmt.Errorf("unknown provider %q (declared: %s)", filterProv, strings.Join(loaded.SortedProviderNames(), ", "))
@@ -190,6 +210,9 @@ func runValidate(args []string) error {
 		for _, a := range loaded.Automations {
 			for _, b := range a.Providers {
 				if filterProv != "" && b.ProviderName != filterProv {
+					continue
+				}
+				if !b.Provider.Type.IsGemini() {
 					continue
 				}
 				triggers = append(triggers, reconcile.BuildDesiredTriggerForBinding(a, b))
@@ -213,6 +236,9 @@ func runValidate(args []string) error {
 		}
 		pCfg := loaded.Providers[pName]
 		extras := ""
+		if pCfg.Agent != "" {
+			extras += fmt.Sprintf(" agent=%s", pCfg.Agent)
+		}
 		if pCfg.Model != "" {
 			extras += fmt.Sprintf(" default_model=%s", pCfg.Model)
 		}
@@ -222,10 +248,10 @@ func runValidate(args []string) error {
 		if pCfg.BaseURL != "" {
 			extras += fmt.Sprintf(" base_url=%s", pCfg.BaseURL)
 		}
-		fmt.Printf("  provider %-16s type=%s agent=%s%s\n", pName, pCfg.Type, pCfg.Agent, extras)
+		fmt.Printf("  provider %-16s type=%s%s\n", pName, pCfg.Type, extras)
 	}
 	for _, a := range loaded.Automations {
-		if filterProv != "" && !automationHasProvider(a, filterProv) {
+		if filterProv != "" && !a.HasProvider(filterProv) {
 			continue
 		}
 		state := "active"
@@ -239,12 +265,10 @@ func runValidate(args []string) error {
 				contract = "result-block-only"
 			}
 		}
-		modelSummary := a.Model
-		if len(a.Providers) > 1 {
-			models := uniqueBindingModels(a.Providers)
-			if len(models) > 1 {
-				modelSummary = strings.Join(models, ",")
-			}
+		models := a.UniqueModels()
+		modelSummary := strings.Join(models, ",")
+		if modelSummary == "" {
+			modelSummary = "(unpinned)"
 		}
 		fmt.Printf("  - %-28s providers=[%s] schedule=%q (%s) model=%s max_tokens=%d runs/day<=%d state=%s prompt_sha=%s contract=%s\n",
 			a.DisplayName, strings.Join(a.ProviderNames, ","), a.Schedule, a.TimeZone, modelSummary, a.MaxTotalTokens, a.RunsPerDay, state, a.PromptSHA256[:8], contract)
@@ -260,50 +284,59 @@ func runValidate(args []string) error {
 	return nil
 }
 
-func automationHasProvider(a config.ResolvedAutomation, name string) bool {
-	for _, p := range a.ProviderNames {
-		if p == name {
-			return true
-		}
+func planTriggerBackend(
+	ctx context.Context,
+	loaded *config.LoadedFactory,
+	grp provider.TriggerBackendGroup,
+	prune bool,
+	filterProvider string,
+) (*gemini.Client, reconcile.Plan, error) {
+	client, err := provider.NewGeminiClient(grp.PrimaryProvider, grp.PrimaryConfig)
+	if err != nil {
+		return nil, reconcile.Plan{}, err
 	}
-	return false
-}
+	liveTriggers, err := client.ListTriggers(ctx)
+	if err != nil {
+		return nil, reconcile.Plan{}, fmt.Errorf("list triggers (provider %s): %w", grp.PrimaryProvider, err)
+	}
+	liveCreds, err := client.ListCredentials(ctx)
+	if err != nil {
+		return nil, reconcile.Plan{}, fmt.Errorf("list credentials (provider %s): %w", grp.PrimaryProvider, err)
+	}
 
-func uniqueBindingModels(bindings []config.ProviderBinding) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, b := range bindings {
-		if b.Model != "" && !seen[b.Model] {
-			seen[b.Model] = true
-			out = append(out, b.Model)
-		}
+	label := ""
+	if len(loaded.Providers) > 1 || strings.TrimSpace(filterProvider) != "" {
+		label = strings.Join(grp.ProviderNames, ", ")
 	}
-	return out
+	plan := reconcile.ComputePlanWithOptions(loaded, liveTriggers, liveCreds, reconcile.PlanOptions{
+		Prune:             prune,
+		ProviderNames:     grp.ProviderNames,
+		OwnedDisplayNames: provider.CollectOwnedTriggerNames(loaded, grp.AllProviderNames),
+		ProviderLabel:     label,
+	})
+	return client, plan, nil
 }
 
 func runPlan(args []string) error {
 	fs := flag.NewFlagSet("plan", flag.ExitOnError)
-	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
-	providerFlag := fs.String("provider", "", "Plan only a specific named trigger provider")
+	pf := addProviderFlags(fs, "Path to .agent-factory directory", "Plan only a specific named trigger provider")
 	prune := fs.Bool("prune", false, "Plan deletion of orphaned triggers owned by this factory")
 	markdown := fs.Bool("markdown", false, "Format plan output as GitHub-flavored Markdown")
 	detailedExit := fs.Bool("detailed-exitcode", false, "Exit with code 2 when drift/changes are detected")
-	tplDirs := kvFlags{}
-	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	loaded, err := config.Load(*pf.dir, config.LoadOptions{TemplateDirs: pf.tplDirs})
 	if err != nil {
 		return err
 	}
-	backends, err := provider.SelectTriggerBackends(loaded, *providerFlag)
+	backends, err := provider.SelectTriggerBackends(loaded, *pf.providerName)
 	if err != nil {
 		return err
 	}
 	if len(backends) == 0 {
-		msg := fmt.Sprintf("Factory %q has no gemini-triggers providers configured (automations run via `agent-factory exec`).\n", loaded.Factory.Metadata.Name)
+		msg := fmt.Sprintf("Factory %q has no gemini-triggers providers configured (use `exec` or `render` for non-trigger providers).\n", loaded.Factory.Metadata.Name)
 		if *markdown {
 			fmt.Printf("### Agent Factory Plan (`%s`)\n\n%s", loaded.Factory.Metadata.Name, msg)
 		} else {
@@ -315,29 +348,10 @@ func runPlan(args []string) error {
 	ctx := context.Background()
 	hasDrift := false
 	for idx, grp := range backends {
-		prov, err := provider.NewGeminiProvider(grp.PrimaryProvider, grp.PrimaryConfig)
+		_, plan, err := planTriggerBackend(ctx, loaded, grp, *prune, *pf.providerName)
 		if err != nil {
 			return err
 		}
-		liveTriggers, err := prov.ListTriggers(ctx)
-		if err != nil {
-			return fmt.Errorf("list triggers (provider %s): %w", grp.PrimaryProvider, err)
-		}
-		liveCreds, err := prov.ListCredentials(ctx)
-		if err != nil {
-			return fmt.Errorf("list credentials (provider %s): %w", grp.PrimaryProvider, err)
-		}
-
-		label := ""
-		if len(loaded.Providers) > 1 || strings.TrimSpace(*providerFlag) != "" {
-			label = strings.Join(grp.ProviderNames, ", ")
-		}
-		plan := reconcile.ComputePlanWithOptions(loaded, liveTriggers, liveCreds, reconcile.PlanOptions{
-			Prune:             *prune,
-			ProviderNames:     grp.ProviderNames,
-			OwnedDisplayNames: provider.CollectOwnedTriggerNames(loaded, grp.AllProviderNames),
-			ProviderLabel:     label,
-		})
 		if idx > 0 {
 			fmt.Println()
 		}
@@ -359,53 +373,31 @@ func runPlan(args []string) error {
 
 func runApply(args []string) error {
 	fs := flag.NewFlagSet("apply", flag.ExitOnError)
-	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
-	providerFlag := fs.String("provider", "", "Apply only a specific named trigger provider")
+	pf := addProviderFlags(fs, "Path to .agent-factory directory", "Apply only a specific named trigger provider")
 	prune := fs.Bool("prune", false, "Delete orphaned triggers owned by this factory")
-	tplDirs := kvFlags{}
-	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	loaded, err := config.Load(*pf.dir, config.LoadOptions{TemplateDirs: pf.tplDirs})
 	if err != nil {
 		return err
 	}
-	backends, err := provider.SelectTriggerBackends(loaded, *providerFlag)
+	backends, err := provider.SelectTriggerBackends(loaded, *pf.providerName)
 	if err != nil {
 		return err
 	}
 	if len(backends) == 0 {
-		fmt.Printf("Factory %q has no gemini-triggers providers configured (automations run via `agent-factory exec`).\n", loaded.Factory.Metadata.Name)
+		fmt.Printf("Factory %q has no gemini-triggers providers configured (use `exec` or `render` for non-trigger providers).\n", loaded.Factory.Metadata.Name)
 		return nil
 	}
 
 	ctx := context.Background()
 	for idx, grp := range backends {
-		prov, err := provider.NewGeminiProvider(grp.PrimaryProvider, grp.PrimaryConfig)
+		client, plan, err := planTriggerBackend(ctx, loaded, grp, *prune, *pf.providerName)
 		if err != nil {
 			return err
 		}
-		liveTriggers, err := prov.ListTriggers(ctx)
-		if err != nil {
-			return fmt.Errorf("list triggers (provider %s): %w", grp.PrimaryProvider, err)
-		}
-		liveCreds, err := prov.ListCredentials(ctx)
-		if err != nil {
-			return fmt.Errorf("list credentials (provider %s): %w", grp.PrimaryProvider, err)
-		}
-
-		label := ""
-		if len(loaded.Providers) > 1 || strings.TrimSpace(*providerFlag) != "" {
-			label = strings.Join(grp.ProviderNames, ", ")
-		}
-		plan := reconcile.ComputePlanWithOptions(loaded, liveTriggers, liveCreds, reconcile.PlanOptions{
-			Prune:             *prune,
-			ProviderNames:     grp.ProviderNames,
-			OwnedDisplayNames: provider.CollectOwnedTriggerNames(loaded, grp.AllProviderNames),
-			ProviderLabel:     label,
-		})
 		if idx > 0 {
 			fmt.Println()
 		}
@@ -416,7 +408,7 @@ func runApply(args []string) error {
 			continue
 		}
 
-		lines, err := reconcile.Apply(ctx, prov, plan)
+		lines, err := reconcile.Apply(ctx, client, plan)
 		fmt.Println("\nApply results:")
 		for _, line := range lines {
 			fmt.Println(" ", line)
@@ -430,10 +422,7 @@ func runApply(args []string) error {
 
 func runTriggerNow(args []string) error {
 	fs := flag.NewFlagSet("run", flag.ExitOnError)
-	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
-	providerFlag := fs.String("provider", "", "Target a specific named trigger provider on this automation")
-	tplDirs := kvFlags{}
-	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
+	pf := addProviderFlags(fs, "Path to .agent-factory directory", "Target a specific named trigger provider on this automation")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -442,24 +431,17 @@ func runTriggerNow(args []string) error {
 	}
 	targetName := fs.Arg(0)
 
-	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	loaded, err := config.Load(*pf.dir, config.LoadOptions{TemplateDirs: pf.tplDirs})
 	if err != nil {
 		return err
 	}
 
-	var chosen *config.ResolvedAutomation
-	for i := range loaded.Automations {
-		a := &loaded.Automations[i]
-		if a.Name == targetName || a.DisplayName == targetName {
-			chosen = a
-			break
-		}
-	}
-	if chosen == nil {
-		return fmt.Errorf("automation %q not found in %s", targetName, *dir)
+	chosen, err := findAutomationByName(loaded, targetName, *pf.dir)
+	if err != nil {
+		return err
 	}
 
-	targets, err := provider.SelectRunTargets(*chosen, *providerFlag)
+	targets, err := provider.SelectRunTargets(*chosen, *pf.providerName)
 	if err != nil {
 		return err
 	}
@@ -473,11 +455,11 @@ func runTriggerNow(args []string) error {
 	var results []multiRunResult
 
 	for _, b := range targets {
-		prov, err := provider.NewGeminiProvider(b.ProviderName, b.Provider)
+		client, err := provider.NewGeminiClient(b.ProviderName, b.Provider)
 		if err != nil {
 			return err
 		}
-		liveTriggers, err := prov.ListTriggers(ctx)
+		liveTriggers, err := client.ListTriggers(ctx)
 		if err != nil {
 			return fmt.Errorf("list triggers (provider %s): %w", b.ProviderName, err)
 		}
@@ -491,7 +473,7 @@ func runTriggerNow(args []string) error {
 		if found == nil {
 			return fmt.Errorf("live trigger %q not found on provider %q (run `agent-factory apply` first)", b.DisplayName, b.ProviderName)
 		}
-		execRes, err := prov.RunTrigger(ctx, found.ID)
+		execRes, err := client.RunTrigger(ctx, found.ID)
 		if err != nil {
 			return fmt.Errorf("run trigger %s (%s) on provider %s: %w", found.DisplayName, found.ID, b.ProviderName, err)
 		}
@@ -510,21 +492,28 @@ func runTriggerNow(args []string) error {
 	return enc.Encode(results)
 }
 
+func findAutomationByName(loaded *config.LoadedFactory, targetName, dir string) (*config.ResolvedAutomation, error) {
+	for i := range loaded.Automations {
+		a := &loaded.Automations[i]
+		if a.Name == targetName || a.DisplayName == targetName {
+			return a, nil
+		}
+	}
+	return nil, fmt.Errorf("automation %q not found in %s", targetName, dir)
+}
+
 func runStatus(args []string) error {
 	fs := flag.NewFlagSet("status", flag.ExitOnError)
-	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
-	providerFlag := fs.String("provider", "", "Show status for a specific named trigger provider")
-	tplDirs := kvFlags{}
-	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
+	pf := addProviderFlags(fs, "Path to .agent-factory directory", "Show status for a specific named trigger provider")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	loaded, err := config.Load(*pf.dir, config.LoadOptions{TemplateDirs: pf.tplDirs})
 	if err != nil {
 		return err
 	}
-	backends, err := provider.SelectTriggerBackends(loaded, *providerFlag)
+	backends, err := provider.SelectTriggerBackends(loaded, *pf.providerName)
 	if err != nil {
 		return err
 	}
@@ -538,17 +527,17 @@ func runStatus(args []string) error {
 	totalFound := 0
 
 	for _, grp := range backends {
-		prov, err := provider.NewGeminiProvider(grp.PrimaryProvider, grp.PrimaryConfig)
+		client, err := provider.NewGeminiClient(grp.PrimaryProvider, grp.PrimaryConfig)
 		if err != nil {
 			return err
 		}
-		liveTriggers, err := prov.ListTriggers(ctx)
+		liveTriggers, err := client.ListTriggers(ctx)
 		if err != nil {
 			return fmt.Errorf("list triggers (provider %s): %w", grp.PrimaryProvider, err)
 		}
 
 		var filterNames map[string]bool
-		if strings.TrimSpace(*providerFlag) != "" {
+		if strings.TrimSpace(*pf.providerName) != "" {
 			filterNames = provider.CollectOwnedTriggerNames(loaded, grp.ProviderNames)
 		}
 		if len(backends) > 1 {
@@ -564,7 +553,7 @@ func runStatus(args []string) error {
 			totalFound++
 			fmt.Printf("%s  id=%s  status=%s  schedule=%q (%s)  next=%s  failures=%d\n",
 				t.DisplayName, t.ID, t.Status, t.Schedule, t.TimeZone, t.NextRunTime, t.ConsecutiveFailureCount)
-			execs, err := prov.ListTriggerExecutions(ctx, t.ID)
+			execs, err := client.ListTriggerExecutions(ctx, t.ID)
 			if err == nil && len(execs) > 0 {
 				last := execs[0]
 				fmt.Printf("  latest execution: id=%s status=%s start=%s end=%s interaction=%s env=%s\n",
@@ -573,7 +562,7 @@ func runStatus(args []string) error {
 					fmt.Printf("  error: %s\n", last.Error)
 				}
 				if last.InteractionID != "" {
-					if inter, ierr := prov.GetInteraction(ctx, last.InteractionID); ierr == nil && inter.Usage != nil {
+					if inter, ierr := client.GetInteraction(ctx, last.InteractionID); ierr == nil && inter.Usage != nil {
 						fmt.Printf("  usage: input=%d cached=%d output=%d thought=%d total=%d\n",
 							inter.Usage.TotalInputTokens, inter.Usage.TotalCachedTokens,
 							inter.Usage.TotalOutputTokens, inter.Usage.TotalThoughtTokens, inter.Usage.TotalTokens)
@@ -590,19 +579,16 @@ func runStatus(args []string) error {
 
 func runDoctor(args []string) error {
 	fs := flag.NewFlagSet("doctor", flag.ExitOnError)
-	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
-	providerFlag := fs.String("provider", "", "Run diagnostics for a specific named provider")
-	tplDirs := kvFlags{}
-	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
+	pf := addProviderFlags(fs, "Path to .agent-factory directory", "Run diagnostics for a specific named provider")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	loaded, err := config.Load(*pf.dir, config.LoadOptions{TemplateDirs: pf.tplDirs})
 	if err != nil {
 		return err
 	}
-	selected, err := provider.SelectProviders(loaded, *providerFlag)
+	selected, err := provider.SelectProviders(loaded, *pf.providerName)
 	if err != nil {
 		return err
 	}
@@ -613,7 +599,11 @@ func runDoctor(args []string) error {
 			if idx > 0 {
 				fmt.Println()
 			}
-			fmt.Printf("========== Provider: %s (type=%s agent=%s) ==========\n", np.Name, np.Config.Type, np.Config.Agent)
+			fmt.Printf("========== Provider: %s (type=%s) ==========\n", np.Name, np.Config.Type)
+		}
+		if !np.Config.Type.IsGemini() {
+			fmt.Printf("Provider %q (%s) uses no remote Gemini API; validate and render offline (`agent-factory validate`, `agent-factory render`).\n", np.Name, np.Config.Type)
+			continue
 		}
 		client, err := provider.NewGeminiClient(np.Name, np.Config)
 		if err != nil {
@@ -630,7 +620,7 @@ func runDoctor(args []string) error {
 			}
 		}
 
-		if np.Config.Type == config.ProviderTypeGeminiTriggers {
+		if caps, cerr := config.CapabilitiesFor(np.Config.Type); cerr == nil && caps.ReconcileTriggers {
 			fmt.Println("\n=== 2. Stored Trigger Schema (GET /v1beta/triggers/{id}) ===")
 			liveTriggers, err := client.ListTriggers(ctx)
 			if err != nil {
@@ -853,12 +843,9 @@ func runEnv(args []string) error {
 	switch sub {
 	case "warm":
 		fs := flag.NewFlagSet("env warm", flag.ExitOnError)
-		dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
-		providerFlag := fs.String("provider", "", "Named provider to use for warming the environment")
+		pf := addProviderFlags(fs, "Path to .agent-factory directory", "Named provider to use for warming the environment")
 		pollInterval := fs.Duration("poll-interval", 10*time.Second, "Polling interval")
 		writeEnvID := fs.String("write-environment-id", "", "Write resulting environment_id to this file")
-		tplDirs := kvFlags{}
-		fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
@@ -866,15 +853,15 @@ func runEnv(args []string) error {
 		if fs.NArg() >= 1 {
 			envName = fs.Arg(0)
 		}
-		loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+		loaded, err := config.Load(*pf.dir, config.LoadOptions{TemplateDirs: pf.tplDirs})
 		if err != nil {
 			return err
 		}
 		env, ok := loaded.Environments[envName]
 		if !ok {
-			return fmt.Errorf("environment %q not found in %s", envName, *dir)
+			return fmt.Errorf("environment %q not found in %s", envName, *pf.dir)
 		}
-		chosenProv, err := provider.SelectEnvProvider(loaded, envName, *providerFlag)
+		chosenProv, err := provider.SelectEnvProvider(loaded, envName, *pf.providerName)
 		if err != nil {
 			return err
 		}
@@ -898,18 +885,22 @@ func runEnv(args []string) error {
 	}
 }
 
+type execOptions struct {
+	maxCumulative int64
+	cachedEnvID   string
+	writeEnvID    string
+	pollInterval  time.Duration
+}
+
 func runExec(args []string) error {
 	fs := flag.NewFlagSet("exec", flag.ExitOnError)
-	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
-	providerFlag := fs.String("provider", "", "Target a specific named provider on this automation")
+	pf := addProviderFlags(fs, "Path to .agent-factory directory", "Target a specific named provider on this automation")
 	respectEnabled := fs.Bool("respect-enabled", false, "Skip cleanly if automation has enabled: false")
 	pollInterval := fs.Duration("poll-interval", 10*time.Second, "Polling interval for background interaction status")
 	envIDFlag := fs.String("environment-id", "", "Reuse an existing warm sandbox environment_id (falls back to AGENT_FACTORY_ENVIRONMENT_ID)")
 	freshEnv := fs.Bool("fresh-environment", false, "Ignore cached environment_id and provision a fresh sandbox")
 	writeEnvID := fs.String("write-environment-id", "", "Write the active environment_id to this file for reuse across runs")
 	maxCumOverride := fs.Int64("max-cumulative-tokens", 0, "Override hard client-side cumulative token cap (0 = use YAML config)")
-	tplDirs := kvFlags{}
-	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -918,28 +909,21 @@ func runExec(args []string) error {
 	}
 	targetName := fs.Arg(0)
 
-	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	loaded, err := config.Load(*pf.dir, config.LoadOptions{TemplateDirs: pf.tplDirs})
 	if err != nil {
 		return err
 	}
 
-	var chosen *config.ResolvedAutomation
-	for i := range loaded.Automations {
-		a := &loaded.Automations[i]
-		if a.Name == targetName || a.DisplayName == targetName {
-			chosen = a
-			break
-		}
-	}
-	if chosen == nil {
-		return fmt.Errorf("automation %q not found in %s", targetName, *dir)
+	chosen, err := findAutomationByName(loaded, targetName, *pf.dir)
+	if err != nil {
+		return err
 	}
 	if *respectEnabled && !chosen.Enabled {
 		fmt.Printf("Automation %s is paused (enabled: false); skipping.\n", chosen.DisplayName)
 		return nil
 	}
 
-	targets, err := provider.SelectExecTargets(*chosen, *providerFlag)
+	targets, err := provider.SelectExecTargets(*chosen, *pf.providerName)
 	if err != nil {
 		return err
 	}
@@ -957,6 +941,17 @@ func runExec(args []string) error {
 		cachedEnvID = ""
 	}
 
+	if provider.HasMultipleBackends(targets) && (cachedEnvID != "" || strings.TrimSpace(*writeEnvID) != "") {
+		return fmt.Errorf("--environment-id and --write-environment-id cannot be shared across multiple provider backends; pass --provider <name>")
+	}
+
+	opts := execOptions{
+		maxCumulative: maxCumulative,
+		cachedEnvID:   cachedEnvID,
+		writeEnvID:    *writeEnvID,
+		pollInterval:  *pollInterval,
+	}
+
 	ctx := context.Background()
 	for idx, binding := range targets {
 		if len(targets) > 1 {
@@ -966,7 +961,7 @@ func runExec(args []string) error {
 			fmt.Printf("=== Provider: %s (type=%s agent=%s model=%s) ===\n",
 				binding.ProviderName, binding.Provider.Type, binding.Agent, binding.Model)
 		}
-		if err := execBinding(ctx, loaded, chosen, binding, maxCumulative, cachedEnvID, *writeEnvID, *pollInterval); err != nil {
+		if err := execBinding(ctx, loaded, chosen, binding, opts); err != nil {
 			return err
 		}
 	}
@@ -978,10 +973,7 @@ func execBinding(
 	loaded *config.LoadedFactory,
 	chosen *config.ResolvedAutomation,
 	binding config.ProviderBinding,
-	maxCumulative int64,
-	cachedEnvID string,
-	writeEnvID string,
-	pollInterval time.Duration,
+	opts execOptions,
 ) error {
 	client, err := provider.NewGeminiClient(binding.ProviderName, binding.Provider)
 	if err != nil {
@@ -1009,21 +1001,21 @@ func execBinding(
 
 	started := time.Now()
 	fmt.Printf("Starting %s (provider=%s, model=%s, max_tokens=%d, max_cumulative=%d, timeout=%ds)...\n",
-		chosen.DisplayName, binding.ProviderName, binding.Model, chosen.MaxTotalTokens, maxCumulative, chosen.ExecutionTimeoutSeconds)
+		chosen.DisplayName, binding.ProviderName, binding.Model, chosen.MaxTotalTokens, opts.maxCumulative, chosen.ExecutionTimeoutSeconds)
 
 	var inter gemini.InteractionResponse
 	reused := false
-	if cachedEnvID != "" {
-		fmt.Printf("Attempting to reuse warm environment %s...\n", cachedEnvID)
-		inter, err = client.CreateInteraction(ctx, newPayload(cachedEnvID))
+	if opts.cachedEnvID != "" {
+		fmt.Printf("Attempting to reuse warm environment %s...\n", opts.cachedEnvID)
+		inter, err = client.CreateInteraction(ctx, newPayload(opts.cachedEnvID))
 		if err == nil {
 			reused = true
 		} else {
 			var apiErr *gemini.APIError
 			if errors.As(err, &apiErr) && (apiErr.StatusCode == 400 || apiErr.StatusCode == 404) {
-				fmt.Printf("Warm environment %s unavailable (HTTP %d); falling back to fresh sandbox.\n", cachedEnvID, apiErr.StatusCode)
+				fmt.Printf("Warm environment %s unavailable (HTTP %d); falling back to fresh sandbox.\n", opts.cachedEnvID, apiErr.StatusCode)
 			} else {
-				return fmt.Errorf("create interaction for %s (provider=%s, env=%s): %w", chosen.DisplayName, binding.ProviderName, cachedEnvID, err)
+				return fmt.Errorf("create interaction for %s (provider=%s, env=%s): %w", chosen.DisplayName, binding.ProviderName, opts.cachedEnvID, err)
 			}
 		}
 	}
@@ -1031,8 +1023,8 @@ func execBinding(
 	if !reused {
 		var envField any = buildEnvSpec(chosen.Environment.Sandbox)
 		if chosen.Environment.Sandbox.Persist && strings.TrimSpace(chosen.Environment.Sandbox.Bootstrap) != "" {
-			warmedID, werr := warmEnvironment(ctx, client, binding.Agent, chosen.Environment, pollInterval)
-			writeEnvIDFile(writeEnvID, warmedID)
+			warmedID, werr := warmEnvironment(ctx, client, binding.Agent, chosen.Environment, opts.pollInterval)
+			writeEnvIDFile(opts.writeEnvID, warmedID)
 			if werr != nil {
 				return fmt.Errorf("bootstrap persistent environment %s: %w", chosen.EnvironmentName, werr)
 			}
@@ -1044,7 +1036,7 @@ func execBinding(
 		}
 	}
 
-	writeEnvIDFile(writeEnvID, inter.EnvironmentID)
+	writeEnvIDFile(opts.writeEnvID, inter.EnvironmentID)
 	fmt.Printf("Interaction started: id=%s status=%s env=%s (reused=%v)\n", inter.ID, inter.Status, inter.EnvironmentID, reused)
 
 	deadline := started.Add(time.Duration(chosen.ExecutionTimeoutSeconds) * time.Second)
@@ -1060,24 +1052,24 @@ func execBinding(
 			}
 			return fmt.Errorf("interaction %s timed out after %ds", inter.ID, chosen.ExecutionTimeoutSeconds)
 		}
-		time.Sleep(pollInterval)
+		time.Sleep(opts.pollInterval)
 		updated, perr := client.GetInteraction(ctx, inter.ID)
 		if perr != nil {
 			fmt.Fprintf(os.Stderr, "poll warning (%s): %v\n", inter.ID, perr)
 			continue
 		}
 		inter = updated
-		writeEnvIDFile(writeEnvID, inter.EnvironmentID)
+		writeEnvIDFile(opts.writeEnvID, inter.EnvironmentID)
 
-		if shouldCancelForTokenCap(inter, maxCumulative) {
+		if shouldCancelForTokenCap(inter, opts.maxCumulative) {
 			fmt.Printf("Cumulative token cap exceeded (%d > %d); canceling interaction %s...\n",
-				inter.Usage.TotalTokens, maxCumulative, inter.ID)
+				inter.Usage.TotalTokens, opts.maxCumulative, inter.ID)
 			_ = client.CancelInteraction(ctx, inter.ID)
 			if raw, rerr := client.GetInteractionRaw(ctx, inter.ID); rerr == nil {
 				printInteractionSummary(raw, 10)
 			}
 			return fmt.Errorf("interaction %s exceeded max_cumulative_tokens (%d > %d)",
-				inter.ID, inter.Usage.TotalTokens, maxCumulative)
+				inter.ID, inter.Usage.TotalTokens, opts.maxCumulative)
 		}
 
 		if inter.Status != lastStatus || time.Since(lastLog) >= 60*time.Second {
@@ -1102,9 +1094,9 @@ func execBinding(
 		fmt.Printf("  usage:          input=%d cached=%d output=%d thought=%d total=%d\n",
 			inter.Usage.TotalInputTokens, inter.Usage.TotalCachedTokens,
 			inter.Usage.TotalOutputTokens, inter.Usage.TotalThoughtTokens, inter.Usage.TotalTokens)
-		if maxCumulative > 0 && inter.Usage.TotalTokens > maxCumulative {
+		if opts.maxCumulative > 0 && inter.Usage.TotalTokens > opts.maxCumulative {
 			fmt.Printf("  warning:        total tokens %d exceeded max_cumulative_tokens %d (reported after completion)\n",
-				inter.Usage.TotalTokens, maxCumulative)
+				inter.Usage.TotalTokens, opts.maxCumulative)
 		}
 	}
 	if inter.Error != nil {
@@ -1138,18 +1130,15 @@ func shouldCancelForTokenCap(inter gemini.InteractionResponse, maxCumulative int
 
 func runInspect(args []string) error {
 	fs := flag.NewFlagSet("inspect", flag.ExitOnError)
-	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory (used when --provider is set)")
-	providerFlag := fs.String("provider", "", "Optional named provider to select API key env / base URL")
+	pf := addProviderFlags(fs, "Path to .agent-factory directory (used when --provider is set)", "Optional named provider to select API key env / base URL")
 	tail := fs.Int("tail", 30, "Maximum number of trailing outputs/steps to print (0 = all)")
-	tplDirs := kvFlags{}
-	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 	if fs.NArg() != 1 {
 		return fmt.Errorf("usage: agent-factory inspect [--dir .agent-factory] [--provider <name>] [--tail 30] <interaction-id>")
 	}
-	client, err := clientForOptionalProvider(*dir, *providerFlag, tplDirs)
+	client, err := pf.client()
 	if err != nil {
 		return err
 	}
@@ -1200,19 +1189,16 @@ func printInteractionSummary(raw map[string]any, tail int) {
 
 func runDeleteTriggers(args []string) error {
 	fs := flag.NewFlagSet("delete-triggers", flag.ExitOnError)
-	dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory")
-	providerFlag := fs.String("provider", "", "Delete triggers only for a specific named trigger provider")
-	tplDirs := kvFlags{}
-	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
+	pf := addProviderFlags(fs, "Path to .agent-factory directory", "Delete triggers only for a specific named trigger provider")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
 
-	loaded, err := config.Load(*dir, config.LoadOptions{TemplateDirs: tplDirs})
+	loaded, err := config.Load(*pf.dir, config.LoadOptions{TemplateDirs: pf.tplDirs})
 	if err != nil {
 		return err
 	}
-	backends, err := provider.SelectTriggerBackends(loaded, *providerFlag)
+	backends, err := provider.SelectTriggerBackends(loaded, *pf.providerName)
 	if err != nil {
 		return err
 	}
@@ -1225,16 +1211,16 @@ func runDeleteTriggers(args []string) error {
 	prefix := loaded.Factory.Metadata.Name + "/"
 	deleted := 0
 	for _, grp := range backends {
-		prov, err := provider.NewGeminiProvider(grp.PrimaryProvider, grp.PrimaryConfig)
+		client, err := provider.NewGeminiClient(grp.PrimaryProvider, grp.PrimaryConfig)
 		if err != nil {
 			return err
 		}
-		liveTriggers, err := prov.ListTriggers(ctx)
+		liveTriggers, err := client.ListTriggers(ctx)
 		if err != nil {
 			return fmt.Errorf("list triggers (provider %s): %w", grp.PrimaryProvider, err)
 		}
 		var filterNames map[string]bool
-		if strings.TrimSpace(*providerFlag) != "" {
+		if strings.TrimSpace(*pf.providerName) != "" {
 			filterNames = provider.CollectOwnedTriggerNames(loaded, grp.ProviderNames)
 		}
 		for _, t := range liveTriggers {
@@ -1244,7 +1230,7 @@ func runDeleteTriggers(args []string) error {
 			if filterNames != nil && !filterNames[t.DisplayName] {
 				continue
 			}
-			if err := prov.DeleteTrigger(ctx, t.ID); err != nil {
+			if err := client.DeleteTrigger(ctx, t.ID); err != nil {
 				return fmt.Errorf("delete trigger %s (%s): %w", t.DisplayName, t.ID, err)
 			}
 			fmt.Printf("- deleted %s (id=%s)\n", t.DisplayName, t.ID)
@@ -1267,17 +1253,15 @@ func runCredentials(args []string) error {
 	rest := args[1:]
 	ctx := context.Background()
 
+	fs := flag.NewFlagSet("credentials "+sub, flag.ExitOnError)
+	pf := addProviderFlags(fs, "Path to .agent-factory directory (used when --provider is set)", "Optional named provider to select API key env / base URL")
+
 	switch sub {
 	case "list":
-		fs := flag.NewFlagSet("credentials list", flag.ExitOnError)
-		dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory (used when --provider is set)")
-		providerFlag := fs.String("provider", "", "Optional named provider to select API key env / base URL")
-		tplDirs := kvFlags{}
-		fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
 		if err := fs.Parse(rest); err != nil {
 			return err
 		}
-		client, err := clientForOptionalProvider(*dir, *providerFlag, tplDirs)
+		client, err := pf.client()
 		if err != nil {
 			return err
 		}
@@ -1290,11 +1274,6 @@ func runCredentials(args []string) error {
 		return enc.Encode(creds)
 
 	case "create":
-		fs := flag.NewFlagSet("credentials create", flag.ExitOnError)
-		dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory (used when --provider is set)")
-		providerFlag := fs.String("provider", "", "Optional named provider to select API key env / base URL")
-		tplDirs := kvFlags{}
-		fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
 		id := fs.String("id", "", "Credential ID (e.g. github-ansible-pat)")
 		credType := fs.String("type", "bearer_token", "Credential type (bearer_token)")
 		tokenEnv := fs.String("token-env", "GITHUB_TOKEN", "Env var holding the secret token")
@@ -1308,7 +1287,7 @@ func runCredentials(args []string) error {
 		if *id == "" {
 			return fmt.Errorf("--id is required")
 		}
-		client, err := clientForOptionalProvider(*dir, *providerFlag, tplDirs)
+		client, err := pf.client()
 		if err != nil {
 			return err
 		}
@@ -1344,11 +1323,6 @@ func runCredentials(args []string) error {
 		return enc.Encode(out)
 
 	case "rotate":
-		fs := flag.NewFlagSet("credentials rotate", flag.ExitOnError)
-		dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory (used when --provider is set)")
-		providerFlag := fs.String("provider", "", "Optional named provider to select API key env / base URL")
-		tplDirs := kvFlags{}
-		fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
 		id := fs.String("id", "", "Credential ID to rotate")
 		credType := fs.String("type", "bearer_token", "Credential type")
 		tokenEnv := fs.String("token-env", "GITHUB_TOKEN", "Env var holding the new secret token")
@@ -1359,7 +1333,7 @@ func runCredentials(args []string) error {
 		if *id == "" {
 			return fmt.Errorf("--id is required")
 		}
-		client, err := clientForOptionalProvider(*dir, *providerFlag, tplDirs)
+		client, err := pf.client()
 		if err != nil {
 			return err
 		}
@@ -1379,11 +1353,6 @@ func runCredentials(args []string) error {
 		return enc.Encode(out)
 
 	case "delete":
-		fs := flag.NewFlagSet("credentials delete", flag.ExitOnError)
-		dir := fs.String("dir", ".agent-factory", "Path to .agent-factory directory (used when --provider is set)")
-		providerFlag := fs.String("provider", "", "Optional named provider to select API key env / base URL")
-		tplDirs := kvFlags{}
-		fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
 		id := fs.String("id", "", "Credential ID to delete")
 		if err := fs.Parse(rest); err != nil {
 			return err
@@ -1391,7 +1360,7 @@ func runCredentials(args []string) error {
 		if *id == "" {
 			return fmt.Errorf("--id is required")
 		}
-		client, err := clientForOptionalProvider(*dir, *providerFlag, tplDirs)
+		client, err := pf.client()
 		if err != nil {
 			return err
 		}

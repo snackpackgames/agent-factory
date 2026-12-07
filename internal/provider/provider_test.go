@@ -48,6 +48,12 @@ providers:
     type: gemini-interactions
     agent: antigravity-preview-09-2026
     model: gemini-4-hydrogen
+    api_key_env: GEMINI_HEAVY_API_KEY
+  claude-sched:
+    type: claude-code-schedule
+  claude-act:
+    type: claude-code-action
+    model: claude-sonnet-4-6
 defaults:
   provider: triggers-us
   time_zone: UTC
@@ -96,6 +102,16 @@ runtime:
   execution_timeout_seconds: 1800
 prompt:
   inline: "Exec fanout"
+`)
+	writeTestFile(t, filepath.Join(dir, "automations/claude-only.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: claude-only
+schedule: "30 2 * * *"
+provider: claude-act
+prompt:
+  inline: "Triage PRs"
 `)
 	lf, err := config.Load(dir, config.LoadOptions{})
 	if err != nil {
@@ -212,6 +228,50 @@ func TestSelectExecAndRunTargets(t *testing.T) {
 	if len(allRun) != 2 || allRun[0].DisplayName != "studio/fanout-triggers@triggers-us" || allRun[1].DisplayName != "studio/fanout-triggers@triggers-alt" {
 		t.Fatalf("allRun = %+v", allRun)
 	}
+	// Multi-triggers fan-out without --provider requires explicit --provider for exec.
+	if _, err := SelectExecTargets(fanTrig, ""); err == nil || !strings.Contains(err.Error(), "pass --provider") {
+		t.Fatalf("expected pass --provider error on multi-trigger exec, got: %v", err)
+	}
+
+	// Claude-only automation rejects both exec and run with helpful hints.
+	claudeOnly := findAuto(t, lf, "claude-only")
+	if _, err := SelectExecTargets(claudeOnly, ""); err == nil || !strings.Contains(err.Error(), "agent-factory render") {
+		t.Fatalf("expected render hint for claude exec, got: %v", err)
+	}
+	if _, err := SelectExecTargets(claudeOnly, "claude-act"); err == nil || !strings.Contains(err.Error(), "agent-factory render") {
+		t.Fatalf("expected render hint for explicit claude exec, got: %v", err)
+	}
+	if _, err := SelectRunTargets(claudeOnly, "claude-act"); err == nil || !strings.Contains(err.Error(), "agent-factory render") {
+		t.Fatalf("expected render hint for claude run, got: %v", err)
+	}
+
+	// Multi-backend detection for exec fan-out.
+	if !HasMultipleBackends(allExec) {
+		t.Errorf("expected HasMultipleBackends=true for interactions-main + interactions-heavy")
+	}
+	if HasMultipleBackends(allRun) {
+		t.Errorf("expected HasMultipleBackends=false for triggers-us + triggers-alt (same backend)")
+	}
+}
+
+func TestSelectRenderTarget(t *testing.T) {
+	lf := loadMultiProviderFactory(t)
+
+	claudeOnly := findAuto(t, lf, "claude-only")
+	b, err := SelectRenderTarget(claudeOnly, "")
+	if err != nil || b.ProviderName != "claude-act" || b.Model != "claude-sonnet-4-6" {
+		t.Fatalf("SelectRenderTarget(claude-only) = %+v, %v", b, err)
+	}
+
+	// Multi-provider automation with different models requires --provider.
+	fanTrig := findAuto(t, lf, "fanout-triggers")
+	if _, err := SelectRenderTarget(fanTrig, ""); err == nil || !strings.Contains(err.Error(), "pass --provider") {
+		t.Fatalf("expected disambiguation error, got: %v", err)
+	}
+	b, err = SelectRenderTarget(fanTrig, "triggers-alt")
+	if err != nil || b.ProviderName != "triggers-alt" || b.Model != "gemini-3.8-flash" {
+		t.Fatalf("SelectRenderTarget(fanout-triggers, triggers-alt) = %+v, %v", b, err)
+	}
 }
 
 func TestNewGeminiClientCustomEnvAndBaseURL(t *testing.T) {
@@ -244,14 +304,17 @@ func TestNewGeminiClientCustomEnvAndBaseURL(t *testing.T) {
 func TestSelectEnvProvider(t *testing.T) {
 	lf := loadMultiProviderFactory(t)
 
-	// Explicit --provider always wins.
+	// Explicit --provider always wins for sandbox-capable providers.
 	np, err := SelectEnvProvider(lf, "default", "interactions-heavy")
 	if err != nil || np.Name != "interactions-heavy" {
 		t.Fatalf("SelectEnvProvider explicit = %+v, %v", np, err)
 	}
-	// Multiple interactions providers bound to default env, falls back to defaults.provider (triggers-us).
-	np, err = SelectEnvProvider(lf, "default", "")
-	if err != nil || np.Name != "triggers-us" {
-		t.Fatalf("SelectEnvProvider default fallback = %+v, %v", np, err)
+	// Explicit --provider targeting a Claude provider is rejected.
+	if _, err := SelectEnvProvider(lf, "default", "claude-sched"); err == nil || !strings.Contains(err.Error(), "warmable Gemini sandboxes") {
+		t.Fatalf("expected non-sandbox error for claude-sched, got: %v", err)
+	}
+	// Multiple interactions providers bound to default env must error instead of silently falling back.
+	if _, err := SelectEnvProvider(lf, "default", ""); err == nil || !strings.Contains(err.Error(), "pass --provider") {
+		t.Fatalf("expected ambiguity error for SelectEnvProvider, got: %v", err)
 	}
 }

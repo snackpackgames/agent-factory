@@ -398,3 +398,50 @@ verify:
 		t.Fatalf("undeclared model provenance = %q, want warn", got)
 	}
 }
+
+func TestClaudeScheduleUnpinnedModelDoesNotWarn(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "factory.yaml"), `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: fiber
+providers:
+  claude-schedule:
+    type: claude-code-schedule
+`)
+	mustWrite(t, filepath.Join(dir, "automations/pickup.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: pickup
+schedule: "12 2 * * *"
+prompt:
+  inline: "Pick up one issue."
+objective:
+  goal: Fix one issue.
+  done_when: ["Fixed"]
+verify:
+  - name: test
+    run: go test ./...
+`)
+	lf, err := config.Load(dir, config.LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	a := automation(lf, "pickup")
+	r := RunResult{
+		Automation:   "fiber/pickup",
+		PromptSHA256: a.SourcePromptSHA256,
+		Model:        "claude-sonnet-4-6",
+		DoneWhen:     []Criterion{{Criterion: "Fixed", Met: true, Evidence: "ok"}},
+		Verify:       []VerifyOutcome{{Name: "test", ExitCode: 0}},
+	}
+	rep := Evaluate(Input{Loaded: lf, Branch: "af/pickup/issue-1", Body: body(t, r), ChangedFiles: []string{"src/a.go"}})
+	if rep.Failed() {
+		t.Fatalf("expected pass: %s", FormatText(rep))
+	}
+	if got := levels(rep)["provenance"]; got == Warn {
+		t.Fatalf("unpinned claude-schedule should not warn on model: %s", FormatText(rep))
+	}
+}

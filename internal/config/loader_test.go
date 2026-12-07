@@ -543,9 +543,85 @@ prompt:
 		t.Errorf("hybrid runtime.model override failed: %+v", hybrid.Providers)
 	}
 
-	// Worst-case daily spend: defaulted(1) + long-exec(1) + fanout(2) + hybrid(2) = 6 bindings * 100k = 600k.
-	if loaded.WorstCaseDailyTokens != 600000 {
-		t.Errorf("WorstCaseDailyTokens = %d, want 600000", loaded.WorstCaseDailyTokens)
+	// Worst-case daily spend: defaulted(1) + long-exec(1) + fanout(2) + hybrid(1 trigger, interactions not double-counted) = 5 * 100k = 500k.
+	if loaded.WorstCaseDailyTokens != 500000 {
+		t.Errorf("WorstCaseDailyTokens = %d, want 500000", loaded.WorstCaseDailyTokens)
+	}
+}
+
+func TestLoadClaudeCodeOnlyFactoryWithoutEnvironmentsOrGeminiBudget(t *testing.T) {
+	dir := t.TempDir()
+	// Mirror fiber: no environments/ dir, no agent, no Gemini token/timeout caps.
+	writeFile(t, filepath.Join(dir, "factory.yaml"), `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: fiber
+  repo: snackpackgames/fiber
+  default_branch: main
+providers:
+  claude-schedule:
+    type: claude-code-schedule
+  claude-action:
+    type: claude-code-action
+    model: claude-sonnet-4-6
+defaults:
+  provider: claude-schedule
+`)
+	writeFile(t, filepath.Join(dir, "automations/issue-pickup.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: issue-pickup
+schedule: "12 2,8 * * *"
+prompt:
+  inline: "Pick up one issue."
+objective:
+  goal: Resolve one issue.
+  done_when:
+    - Tests pass
+verify:
+  - name: test
+    run: go test ./...
+`)
+	writeFile(t, filepath.Join(dir, "automations/pr-triage.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: pr-triage
+provider: claude-action
+schedule: "30 2,17 * * *"
+prompt:
+  inline: "Triage open PRs."
+`)
+
+	loaded, err := Load(dir, LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load claude-only factory failed: %v", err)
+	}
+	if len(loaded.Environments) != 0 {
+		t.Errorf("expected 0 environments, got %d", len(loaded.Environments))
+	}
+	if loaded.WorstCaseDailyTokens != 0 {
+		t.Errorf("WorstCaseDailyTokens = %d, want 0 for claude-only factory", loaded.WorstCaseDailyTokens)
+	}
+
+	byName := map[string]ResolvedAutomation{}
+	for _, a := range loaded.Automations {
+		byName[a.Name] = a
+	}
+
+	pickup := byName["issue-pickup"]
+	if pickup.ProviderName != "claude-schedule" || pickup.Model != "" || pickup.TimeZone != "UTC" {
+		t.Errorf("issue-pickup = provider:%q model:%q tz:%q", pickup.ProviderName, pickup.Model, pickup.TimeZone)
+	}
+	if !strings.Contains(pickup.RenderedPrompt, `"model": "<model used>"`) {
+		t.Errorf("unpinned claude-schedule contract should use placeholder model:\n%s", pickup.RenderedPrompt)
+	}
+
+	triage := byName["pr-triage"]
+	if triage.ProviderName != "claude-action" || triage.Model != "claude-sonnet-4-6" {
+		t.Errorf("pr-triage = provider:%q model:%q", triage.ProviderName, triage.Model)
 	}
 }
 
@@ -586,6 +662,43 @@ defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_
 `,
 			autoYAML: baseAuto,
 			wantErr:  "cannot specify both provider and providers",
+		},
+		{
+			name: "provider alongside empty providers map",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+provider: { type: gemini-triggers, agent: a }
+providers: {}
+defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_seconds: 60, max_consecutive_failures: 1, environment: default }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "cannot specify both provider and providers",
+		},
+		{
+			name: "claude provider rejects gemini-only agent",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  cs: { type: claude-code-schedule, agent: antigravity }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "agent is not supported",
+		},
+		{
+			name: "claude provider rejects api_key_env",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  ca: { type: claude-code-action, api_key_env: ANTHROPIC_API_KEY }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "api_key_env is not supported",
 		},
 		{
 			name: "neither provider nor providers",

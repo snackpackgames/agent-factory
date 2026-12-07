@@ -3,16 +3,6 @@ package config
 // APIVersion is the supported declarative schema version.
 const APIVersion = "agent-factory/v1"
 
-// Supported provider type identifiers.
-const (
-	ProviderTypeGeminiTriggers     = "gemini-triggers"
-	ProviderTypeGeminiInteractions = "gemini-interactions"
-)
-
-// DefaultProviderName is the implicit provider key used when factory.yaml uses
-// the legacy singular `provider:` field instead of `providers:`.
-const DefaultProviderName = "default"
-
 // Factory represents .agent-factory/factory.yaml.
 type Factory struct {
 	APIVersion  string                    `yaml:"apiVersion"`
@@ -56,11 +46,11 @@ type FactoryMetadata struct {
 }
 
 type ProviderConfig struct {
-	Type      string `yaml:"type" json:"type"`                                   // "gemini-triggers" | "gemini-interactions"
-	Agent     string `yaml:"agent,omitempty" json:"agent,omitempty"`             // e.g. "antigravity-preview-09-2026"
-	Model     string `yaml:"model,omitempty" json:"model,omitempty"`             // optional provider-level default model
-	APIKeyEnv string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"` // optional env var name (default: GEMINI_API_KEY)
-	BaseURL   string `yaml:"base_url,omitempty" json:"base_url,omitempty"`       // optional API base URL override
+	Type      ProviderType `yaml:"type" json:"type"`                                   // "gemini-triggers" | "gemini-interactions" | "claude-code-schedule" | "claude-code-action"
+	Agent     string       `yaml:"agent,omitempty" json:"agent,omitempty"`             // required for Gemini providers (e.g. "antigravity-preview-09-2026")
+	Model     string       `yaml:"model,omitempty" json:"model,omitempty"`             // optional provider-level default model
+	APIKeyEnv string       `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"` // optional env var name (Gemini default: GEMINI_API_KEY)
+	BaseURL   string       `yaml:"base_url,omitempty" json:"base_url,omitempty"`       // optional API base URL override (Gemini)
 }
 
 type DefaultsConfig struct {
@@ -219,6 +209,58 @@ type ResolvedAutomation struct {
 	BranchPrefix string
 	// RunsPerDay is the worst-case number of scheduled runs on a matching day.
 	RunsPerDay int
+}
+
+// HasProvider reports whether this automation is associated with the named provider.
+func (a ResolvedAutomation) HasProvider(name string) bool {
+	for _, p := range a.ProviderNames {
+		if p == name {
+			return true
+		}
+	}
+	return false
+}
+
+// BindingByProvider looks up the resolved provider binding by provider name.
+func (a ResolvedAutomation) BindingByProvider(name string) (ProviderBinding, bool) {
+	for _, b := range a.Providers {
+		if b.ProviderName == name {
+			return b, true
+		}
+	}
+	return ProviderBinding{}, false
+}
+
+// EffectiveBindings returns a.Providers, or synthesizes a single binding from
+// top-level fields when a ResolvedAutomation was constructed directly in tests.
+func (a ResolvedAutomation) EffectiveBindings() []ProviderBinding {
+	if len(a.Providers) > 0 {
+		return a.Providers
+	}
+	return []ProviderBinding{{
+		ProviderName:   a.ProviderName,
+		DisplayName:    a.DisplayName,
+		Agent:          a.Agent,
+		Model:          a.Model,
+		RenderedPrompt: a.RenderedPrompt,
+		PromptSHA256:   a.PromptSHA256,
+	}}
+}
+
+// UniqueModels returns all distinct non-empty models declared across this automation's bindings.
+func (a ResolvedAutomation) UniqueModels() []string {
+	seen := make(map[string]bool)
+	var models []string
+	for _, b := range a.Providers {
+		if b.Model != "" && !seen[b.Model] {
+			seen[b.Model] = true
+			models = append(models, b.Model)
+		}
+	}
+	if len(models) == 0 && a.Model != "" {
+		models = append(models, a.Model)
+	}
+	return models
 }
 
 // LoadedFactory holds the full validated factory graph.

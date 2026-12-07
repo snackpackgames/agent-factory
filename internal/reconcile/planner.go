@@ -130,17 +130,7 @@ func BuildDesiredTriggerForBinding(a config.ResolvedAutomation, b config.Provide
 // BuildDesiredTrigger converts a resolved YAML automation into a Gemini Trigger payload
 // using its primary binding (or top-level fields when constructed directly).
 func BuildDesiredTrigger(a config.ResolvedAutomation) gemini.Trigger {
-	if len(a.Providers) > 0 {
-		return BuildDesiredTriggerForBinding(a, a.Providers[0])
-	}
-	return BuildDesiredTriggerForBinding(a, config.ProviderBinding{
-		ProviderName:   a.ProviderName,
-		DisplayName:    a.DisplayName,
-		Agent:          a.Agent,
-		Model:          a.Model,
-		RenderedPrompt: a.RenderedPrompt,
-		PromptSHA256:   a.PromptSHA256,
-	})
+	return BuildDesiredTriggerForBinding(a, a.EffectiveBindings()[0])
 }
 
 // ComputePlan diffs the desired YAML factory against live Gemini Triggers and Credentials.
@@ -200,24 +190,14 @@ func ComputePlanWithOptions(
 	}
 
 	for _, auto := range loaded.Automations {
-		bindings := auto.Providers
-		if len(bindings) == 0 {
-			bindings = []config.ProviderBinding{{
-				ProviderName:   auto.ProviderName,
-				DisplayName:    auto.DisplayName,
-				Agent:          auto.Agent,
-				Model:          auto.Model,
-				RenderedPrompt: auto.RenderedPrompt,
-				PromptSHA256:   auto.PromptSHA256,
-			}}
-		}
-
-		for _, b := range bindings {
-			// Skip non-trigger providers (e.g. gemini-interactions) during trigger reconciliation.
+		for _, b := range auto.EffectiveBindings() {
+			// Skip non-trigger providers (e.g. gemini-interactions, claude-code-*) during trigger reconciliation.
 			// Empty Type is treated as trigger-capable for legacy unit-test structs.
-			if b.Provider.Type != "" && b.Provider.Type != config.ProviderTypeGeminiTriggers {
-				plan.SkippedNonTriggerBindings++
-				continue
+			if b.Provider.Type != "" {
+				if caps, err := config.CapabilitiesFor(b.Provider.Type); err != nil || !caps.ReconcileTriggers {
+					plan.SkippedNonTriggerBindings++
+					continue
+				}
 			}
 			if len(allowedProviders) > 0 && !allowedProviders[b.ProviderName] {
 				continue
@@ -498,7 +478,7 @@ func FormatPlanText(plan Plan) string {
 	fmt.Fprintf(&b, "\nPlan: %d to create, %d to update, %d to delete, %d unchanged, %d orphan.\n",
 		counts[ActionCreate], counts[ActionUpdate], counts[ActionDelete], counts[ActionUnchanged], counts[ActionOrphan])
 	if plan.SkippedNonTriggerBindings > 0 {
-		fmt.Fprintf(&b, "Note: %d automation binding(s) use non-trigger providers (run via `agent-factory exec`).\n", plan.SkippedNonTriggerBindings)
+		fmt.Fprintf(&b, "Note: %d automation binding(s) use non-trigger providers (run via `exec` or `render`).\n", plan.SkippedNonTriggerBindings)
 	}
 	fmt.Fprintf(&b, "Worst-case spend: %s\n", spendLine(plan))
 	if len(plan.Warnings) > 0 {
@@ -553,7 +533,7 @@ func FormatPlanMarkdown(plan Plan) string {
 	fmt.Fprintf(&b, "\n**Summary:** %d to create, %d to update, %d to delete, %d unchanged, %d orphan.\n",
 		counts[ActionCreate], counts[ActionUpdate], counts[ActionDelete], counts[ActionUnchanged], counts[ActionOrphan])
 	if plan.SkippedNonTriggerBindings > 0 {
-		fmt.Fprintf(&b, "\n> %d automation binding(s) use non-trigger providers (run via `agent-factory exec`).\n", plan.SkippedNonTriggerBindings)
+		fmt.Fprintf(&b, "\n> %d automation binding(s) use non-trigger providers (run via `exec` or `render`).\n", plan.SkippedNonTriggerBindings)
 	}
 	fmt.Fprintf(&b, "\n**Worst-case spend:** %s\n", spendLine(plan))
 	if len(plan.Warnings) > 0 {

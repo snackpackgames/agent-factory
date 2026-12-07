@@ -1,11 +1,11 @@
-// Package provider defines the extensible provider abstraction, capability
-// registry, client instantiation, and multi-provider routing helpers.
+// Package provider handles client resolution, backend grouping, and
+// capability-based routing across named providers declared in factory.yaml.
 package provider
 
 import (
-	"context"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 
 	"github.com/snackpackgames/agent-factory/internal/config"
@@ -18,42 +18,10 @@ const DefaultGeminiAPIKeyEnv = "GEMINI_API_KEY"
 // DefaultGeminiBaseURLEnv is the optional environment variable overriding the Gemini API base URL.
 const DefaultGeminiBaseURLEnv = "GEMINI_API_BASE_URL"
 
-// Capabilities describes what operations a provider type supports.
-type Capabilities struct {
-	ReconcileTriggers bool // supports plan/apply/run/status/delete-triggers
-	DirectExec        bool // supports exec/env-warm/inspect
-	MaxTimeoutSeconds int
-	RequiresAgent     bool
-}
-
-var registry = map[string]Capabilities{
-	config.ProviderTypeGeminiTriggers: {
-		ReconcileTriggers: true,
-		DirectExec:        true,
-		MaxTimeoutSeconds: 600,
-		RequiresAgent:     true,
-	},
-	config.ProviderTypeGeminiInteractions: {
-		ReconcileTriggers: false,
-		DirectExec:        true,
-		MaxTimeoutSeconds: 3600,
-		RequiresAgent:     true,
-	},
-}
-
-// CapabilitiesFor returns the capability descriptor for a provider type.
-func CapabilitiesFor(providerType string) (Capabilities, error) {
-	caps, ok := registry[providerType]
-	if !ok {
-		return Capabilities{}, fmt.Errorf("unsupported provider type %q", providerType)
-	}
-	return caps, nil
-}
-
 // BackendKey uniquely identifies a remote provider endpoint and credential source.
 // Named providers sharing a BackendKey share the same live trigger/credential namespace.
 type BackendKey struct {
-	Type      string
+	Type      config.ProviderType
 	APIKeyEnv string
 	BaseURL   string
 }
@@ -64,55 +32,18 @@ type NamedProvider struct {
 	Config config.ProviderConfig
 }
 
-// TriggerProvider abstracts trigger reconciliation and invocation backends.
-type TriggerProvider interface {
-	Name() string
-	Config() config.ProviderConfig
-	BackendKey() BackendKey
-	ListTriggers(ctx context.Context) ([]gemini.Trigger, error)
-	GetTriggerRaw(ctx context.Context, id string) (map[string]any, error)
-	CreateTrigger(ctx context.Context, t gemini.Trigger) (gemini.Trigger, error)
-	UpdateTrigger(ctx context.Context, id string, patch map[string]any) (gemini.Trigger, error)
-	DeleteTrigger(ctx context.Context, id string) error
-	RunTrigger(ctx context.Context, id string) (gemini.TriggerExecution, error)
-	ListTriggerExecutions(ctx context.Context, id string) ([]gemini.TriggerExecution, error)
-	ListCredentials(ctx context.Context) ([]gemini.Credential, error)
-	GetInteraction(ctx context.Context, id string) (gemini.InteractionResponse, error)
-}
-
-// InteractionProvider abstracts direct background interaction execution backends.
-type InteractionProvider interface {
-	Name() string
-	Config() config.ProviderConfig
-	BackendKey() BackendKey
-	CreateInteraction(ctx context.Context, payload map[string]any) (gemini.InteractionResponse, error)
-	GetInteraction(ctx context.Context, id string) (gemini.InteractionResponse, error)
-	GetInteractionRaw(ctx context.Context, id string) (map[string]any, error)
-	CancelInteraction(ctx context.Context, id string) error
-	ListCredentials(ctx context.Context) ([]gemini.Credential, error)
-}
-
-// GeminiProvider adapts *gemini.Client to TriggerProvider and InteractionProvider.
-type GeminiProvider struct {
-	*gemini.Client
-	name   string
-	cfg    config.ProviderConfig
-	key    BackendKey
-}
-
-func (g *GeminiProvider) Name() string                  { return g.name }
-func (g *GeminiProvider) Config() config.ProviderConfig { return g.cfg }
-func (g *GeminiProvider) BackendKey() BackendKey        { return g.key }
-
 // ResolveAPIKeyEnv returns the effective API key env var name for a provider config.
 func ResolveAPIKeyEnv(cfg config.ProviderConfig) string {
 	if v := strings.TrimSpace(cfg.APIKeyEnv); v != "" {
 		return v
 	}
+	if caps, err := config.CapabilitiesFor(cfg.Type); err == nil && caps.DefaultAPIKeyEnv != "" {
+		return caps.DefaultAPIKeyEnv
+	}
 	return DefaultGeminiAPIKeyEnv
 }
 
-// ResolveBaseURL returns the effective API base URL for a provider config.
+// ResolveBaseURL returns the effective API base URL for a Gemini provider config.
 func ResolveBaseURL(cfg config.ProviderConfig) string {
 	if v := strings.TrimSpace(cfg.BaseURL); v != "" {
 		return strings.TrimRight(v, "/")
@@ -132,8 +63,25 @@ func ResolveBackendKey(cfg config.ProviderConfig) BackendKey {
 	}
 }
 
+// HasMultipleBackends reports whether bindings target more than one remote account/endpoint.
+func HasMultipleBackends(bindings []config.ProviderBinding) bool {
+	if len(bindings) <= 1 {
+		return false
+	}
+	first := ResolveBackendKey(bindings[0].Provider)
+	for _, b := range bindings[1:] {
+		if ResolveBackendKey(b.Provider) != first {
+			return true
+		}
+	}
+	return false
+}
+
 // NewGeminiClient constructs a *gemini.Client using a provider's configured API key env and base URL.
 func NewGeminiClient(providerName string, cfg config.ProviderConfig) (*gemini.Client, error) {
+	if cfg.Type != "" && !cfg.Type.IsGemini() {
+		return nil, fmt.Errorf("provider %q has type %q, which does not use the Gemini API", providerName, cfg.Type)
+	}
 	envName := ResolveAPIKeyEnv(cfg)
 	key := strings.TrimSpace(os.Getenv(envName))
 	if key == "" {
@@ -145,20 +93,6 @@ func NewGeminiClient(providerName string, cfg config.ProviderConfig) (*gemini.Cl
 	c := gemini.NewClient(key)
 	c.BaseURL = ResolveBaseURL(cfg)
 	return c, nil
-}
-
-// NewGeminiProvider builds a named GeminiProvider implementing TriggerProvider and InteractionProvider.
-func NewGeminiProvider(name string, cfg config.ProviderConfig) (*GeminiProvider, error) {
-	client, err := NewGeminiClient(name, cfg)
-	if err != nil {
-		return nil, err
-	}
-	return &GeminiProvider{
-		Client: client,
-		name:   name,
-		cfg:    cfg,
-		key:    ResolveBackendKey(cfg),
-	}, nil
 }
 
 // TriggerBackendGroup groups trigger-capable named providers that share the same
@@ -181,12 +115,12 @@ func SelectTriggerBackends(loaded *config.LoadedFactory, filterProvider string) 
 		if !ok {
 			return nil, fmt.Errorf("unknown provider %q (declared: %s)", filter, strings.Join(loaded.SortedProviderNames(), ", "))
 		}
-		caps, err := CapabilitiesFor(cfg.Type)
+		caps, err := config.CapabilitiesFor(cfg.Type)
 		if err != nil {
 			return nil, err
 		}
 		if !caps.ReconcileTriggers {
-			return nil, fmt.Errorf("provider %q has type %q, which does not use Gemini Triggers (use `agent-factory exec` for %s)", filter, cfg.Type, cfg.Type)
+			return nil, fmt.Errorf("provider %q has type %q, which does not use Gemini Triggers (%s)", filter, cfg.Type, nonTriggerHint(cfg.Type))
 		}
 	}
 
@@ -194,7 +128,7 @@ func SelectTriggerBackends(loaded *config.LoadedFactory, filterProvider string) 
 	var order []BackendKey
 	for _, name := range loaded.SortedProviderNames() {
 		cfg := loaded.Providers[name]
-		caps, err := CapabilitiesFor(cfg.Type)
+		caps, err := config.CapabilitiesFor(cfg.Type)
 		if err != nil || !caps.ReconcileTriggers {
 			continue
 		}
@@ -231,71 +165,114 @@ func SelectTriggerBackends(loaded *config.LoadedFactory, filterProvider string) 
 }
 
 // SelectExecTargets chooses which provider binding(s) `agent-factory exec` should run for an automation.
-// When filterProvider is empty and the automation binds to both trigger and interactions providers,
-// exec automatically routes to the gemini-interactions binding(s).
+// When filterProvider is empty, exec automatically selects DirectExec (gemini-interactions) bindings,
+// falling back to a single gemini-triggers binding for backwards compatibility.
 func SelectExecTargets(auto config.ResolvedAutomation, filterProvider string) ([]config.ProviderBinding, error) {
 	filter := strings.TrimSpace(filterProvider)
 	if filter != "" {
-		for _, b := range auto.Providers {
-			if b.ProviderName == filter {
-				return []config.ProviderBinding{b}, nil
-			}
+		b, ok := auto.BindingByProvider(filter)
+		if !ok {
+			return nil, fmt.Errorf("automation %q is not associated with provider %q (bound providers: %s)",
+				auto.Name, filter, strings.Join(auto.ProviderNames, ", "))
 		}
-		return nil, fmt.Errorf("automation %q is not associated with provider %q (bound providers: %s)",
-			auto.Name, filter, strings.Join(auto.ProviderNames, ", "))
+		caps, err := config.CapabilitiesFor(b.Provider.Type)
+		if err != nil {
+			return nil, err
+		}
+		if !caps.DirectExec && !b.Provider.Type.IsGemini() {
+			return nil, fmt.Errorf("provider %q (%s) on automation %q does not support `exec`; use `agent-factory render --provider %s %s`",
+				filter, b.Provider.Type, auto.Name, filter, auto.Name)
+		}
+		return []config.ProviderBinding{b}, nil
 	}
 
-	if len(auto.Providers) <= 1 {
-		return auto.Providers, nil
-	}
-
-	var interactions []config.ProviderBinding
+	var direct, triggers []config.ProviderBinding
 	for _, b := range auto.Providers {
-		if b.Provider.Type == config.ProviderTypeGeminiInteractions {
-			interactions = append(interactions, b)
+		caps, err := config.CapabilitiesFor(b.Provider.Type)
+		if err != nil {
+			continue
+		}
+		if caps.DirectExec {
+			direct = append(direct, b)
+		} else if caps.ReconcileTriggers {
+			triggers = append(triggers, b)
 		}
 	}
-	if len(interactions) > 0 {
-		return interactions, nil
+	if len(direct) > 0 {
+		return direct, nil
 	}
-	return auto.Providers, nil
+	if len(triggers) == 1 && len(auto.Providers) == 1 {
+		return triggers, nil
+	}
+	if len(triggers) > 0 {
+		return nil, fmt.Errorf("automation %q has no direct-exec (gemini-interactions) provider (bound: %s); pass --provider <name> to run a trigger provider directly via Interactions API",
+			auto.Name, strings.Join(auto.ProviderNames, ", "))
+	}
+	return nil, fmt.Errorf("automation %q has no provider that supports `exec` (bound: %s); use `agent-factory render %s` instead",
+		auto.Name, strings.Join(auto.ProviderNames, ", "), auto.Name)
 }
 
 // SelectRunTargets chooses which trigger-capable provider binding(s) `agent-factory run` should invoke.
 func SelectRunTargets(auto config.ResolvedAutomation, filterProvider string) ([]config.ProviderBinding, error) {
 	filter := strings.TrimSpace(filterProvider)
 	if filter != "" {
-		for _, b := range auto.Providers {
-			if b.ProviderName == filter {
-				caps, err := CapabilitiesFor(b.Provider.Type)
-				if err != nil {
-					return nil, err
-				}
-				if !caps.ReconcileTriggers {
-					return nil, fmt.Errorf("provider %q (%s) on automation %q does not support `run`; use `agent-factory exec --provider %s %s`",
-						filter, b.Provider.Type, auto.Name, filter, auto.Name)
-				}
-				return []config.ProviderBinding{b}, nil
-			}
+		b, ok := auto.BindingByProvider(filter)
+		if !ok {
+			return nil, fmt.Errorf("automation %q is not associated with provider %q (bound providers: %s)",
+				auto.Name, filter, strings.Join(auto.ProviderNames, ", "))
 		}
-		return nil, fmt.Errorf("automation %q is not associated with provider %q (bound providers: %s)",
-			auto.Name, filter, strings.Join(auto.ProviderNames, ", "))
+		caps, err := config.CapabilitiesFor(b.Provider.Type)
+		if err != nil {
+			return nil, err
+		}
+		if !caps.ReconcileTriggers {
+			return nil, fmt.Errorf("provider %q (%s) on automation %q does not support `run` (%s)",
+				filter, b.Provider.Type, auto.Name, nonTriggerHint(b.Provider.Type))
+		}
+		return []config.ProviderBinding{b}, nil
 	}
 
 	var targets []config.ProviderBinding
 	for _, b := range auto.Providers {
-		if caps, err := CapabilitiesFor(b.Provider.Type); err == nil && caps.ReconcileTriggers {
+		if caps, err := config.CapabilitiesFor(b.Provider.Type); err == nil && caps.ReconcileTriggers {
 			targets = append(targets, b)
 		}
 	}
 	if len(targets) == 0 {
-		return nil, fmt.Errorf("automation %q has no trigger-capable provider (bound: %s); use `agent-factory exec %s` instead",
-			auto.Name, strings.Join(auto.ProviderNames, ", "), auto.Name)
+		return nil, fmt.Errorf("automation %q has no trigger-capable provider (bound: %s)",
+			auto.Name, strings.Join(auto.ProviderNames, ", "))
 	}
 	return targets, nil
 }
 
-// SelectEnvProvider resolves which named provider should be used for `env warm`.
+// SelectRenderTarget chooses a single provider binding for `agent-factory render <automation>`.
+func SelectRenderTarget(auto config.ResolvedAutomation, filterProvider string) (config.ProviderBinding, error) {
+	filter := strings.TrimSpace(filterProvider)
+	if filter != "" {
+		b, ok := auto.BindingByProvider(filter)
+		if !ok {
+			return config.ProviderBinding{}, fmt.Errorf("automation %q is not associated with provider %q (bound providers: %s)",
+				auto.Name, filter, strings.Join(auto.ProviderNames, ", "))
+		}
+		return b, nil
+	}
+	if len(auto.Providers) == 1 {
+		return auto.Providers[0], nil
+	}
+	// If all bindings resolve to the same model and prompt, pick the first cleanly;
+	// otherwise ask the user to disambiguate with --provider.
+	first := auto.Providers[0]
+	for _, b := range auto.Providers[1:] {
+		if b.Model != first.Model || b.RenderedPrompt != first.RenderedPrompt {
+			return config.ProviderBinding{}, fmt.Errorf("automation %q binds to multiple providers with different models/prompts (%s); pass --provider <name>",
+				auto.Name, strings.Join(auto.ProviderNames, ", "))
+		}
+	}
+	return first, nil
+}
+
+// SelectEnvProvider resolves which named sandbox-capable provider should be used for `env warm`.
+// Returns an error rather than guessing when multiple candidate providers exist.
 func SelectEnvProvider(loaded *config.LoadedFactory, envName, filterProvider string) (NamedProvider, error) {
 	filter := strings.TrimSpace(filterProvider)
 	if filter != "" {
@@ -303,58 +280,77 @@ func SelectEnvProvider(loaded *config.LoadedFactory, envName, filterProvider str
 		if !ok {
 			return NamedProvider{}, fmt.Errorf("unknown provider %q (declared: %s)", filter, strings.Join(loaded.SortedProviderNames(), ", "))
 		}
+		caps, err := config.CapabilitiesFor(cfg.Type)
+		if err != nil {
+			return NamedProvider{}, err
+		}
+		if !caps.RequiresSandbox {
+			return NamedProvider{}, fmt.Errorf("provider %q (%s) does not use warmable Gemini sandboxes", filter, cfg.Type)
+		}
 		return NamedProvider{Name: filter, Config: cfg}, nil
 	}
 
-	names := loaded.SortedProviderNames()
-	if len(names) == 1 {
-		return NamedProvider{Name: names[0], Config: loaded.Providers[names[0]]}, nil
-	}
-
-	// Prefer a unique gemini-interactions provider bound to automations using this environment.
-	interForEnv := make(map[string]bool)
-	anyForEnv := make(map[string]bool)
+	directForEnv := map[string]bool{}
+	sandboxForEnv := map[string]bool{}
 	for _, a := range loaded.Automations {
 		if a.EnvironmentName != envName {
 			continue
 		}
 		for _, b := range a.Providers {
-			anyForEnv[b.ProviderName] = true
-			if b.Provider.Type == config.ProviderTypeGeminiInteractions {
-				interForEnv[b.ProviderName] = true
+			caps, err := config.CapabilitiesFor(b.Provider.Type)
+			if err != nil || !caps.RequiresSandbox {
+				continue
+			}
+			sandboxForEnv[b.ProviderName] = true
+			if caps.DirectExec {
+				directForEnv[b.ProviderName] = true
 			}
 		}
 	}
-	if len(interForEnv) == 1 {
-		for n := range interForEnv {
-			return NamedProvider{Name: n, Config: loaded.Providers[n]}, nil
-		}
+
+	if np, done, err := pickUniqueOrAmbiguous(loaded, directForEnv, envName); done {
+		return np, err
 	}
-	if len(anyForEnv) == 1 {
-		for n := range anyForEnv {
-			return NamedProvider{Name: n, Config: loaded.Providers[n]}, nil
-		}
+	if np, done, err := pickUniqueOrAmbiguous(loaded, sandboxForEnv, envName); done {
+		return np, err
 	}
 
-	// Next, check if there is a single gemini-interactions provider in the factory.
-	var interAll []string
-	for _, n := range names {
-		if loaded.Providers[n].Type == config.ProviderTypeGeminiInteractions {
-			interAll = append(interAll, n)
+	directAll := map[string]bool{}
+	sandboxAll := map[string]bool{}
+	for _, name := range loaded.SortedProviderNames() {
+		caps, err := config.CapabilitiesFor(loaded.Providers[name].Type)
+		if err != nil || !caps.RequiresSandbox {
+			continue
+		}
+		sandboxAll[name] = true
+		if caps.DirectExec {
+			directAll[name] = true
 		}
 	}
-	if len(interAll) == 1 {
-		return NamedProvider{Name: interAll[0], Config: loaded.Providers[interAll[0]]}, nil
+	if np, done, err := pickUniqueOrAmbiguous(loaded, directAll, envName); done {
+		return np, err
+	}
+	if np, done, err := pickUniqueOrAmbiguous(loaded, sandboxAll, envName); done {
+		return np, err
 	}
 
-	// Next, check if factory defaults name a single provider.
-	if len(loaded.DefaultProviders) == 1 {
-		n := loaded.DefaultProviders[0]
-		return NamedProvider{Name: n, Config: loaded.Providers[n]}, nil
-	}
+	return NamedProvider{}, fmt.Errorf("factory %q has no provider that supports `env warm`", loaded.Factory.Metadata.Name)
+}
 
-	return NamedProvider{}, fmt.Errorf("multiple providers declared (%s); pass --provider <name> to select which provider to warm environment %q with",
-		strings.Join(names, ", "), envName)
+func pickUniqueOrAmbiguous(loaded *config.LoadedFactory, candidates map[string]bool, envName string) (NamedProvider, bool, error) {
+	if len(candidates) == 0 {
+		return NamedProvider{}, false, nil
+	}
+	names := make([]string, 0, len(candidates))
+	for n := range candidates {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	if len(names) == 1 {
+		return NamedProvider{Name: names[0], Config: loaded.Providers[names[0]]}, true, nil
+	}
+	return NamedProvider{}, true, fmt.Errorf("multiple providers can warm environment %q (%s); pass --provider <name>",
+		envName, strings.Join(names, ", "))
 }
 
 // SelectProviders returns either the single filtered provider or all declared providers in sorted order.
@@ -384,10 +380,21 @@ func CollectOwnedTriggerNames(loaded *config.LoadedFactory, providerNames []stri
 	owned := make(map[string]bool)
 	for _, a := range loaded.Automations {
 		for _, b := range a.Providers {
-			if b.Provider.Type == config.ProviderTypeGeminiTriggers && allowed[b.ProviderName] {
+			if caps, err := config.CapabilitiesFor(b.Provider.Type); err == nil && caps.ReconcileTriggers && allowed[b.ProviderName] {
 				owned[b.DisplayName] = true
 			}
 		}
 	}
 	return owned
+}
+
+func nonTriggerHint(t config.ProviderType) string {
+	switch t {
+	case config.ProviderTypeGeminiInteractions:
+		return "use `agent-factory exec`"
+	case config.ProviderTypeClaudeCodeSchedule, config.ProviderTypeClaudeCodeAction:
+		return "use `agent-factory render`"
+	default:
+		return "not trigger-managed"
+	}
 }

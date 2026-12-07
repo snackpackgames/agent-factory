@@ -6,7 +6,7 @@ branding:
 
 inputs:
   command:
-    description: "Command to run: validate | plan | apply | run | exec | env-warm | status | doctor | inspect | delete-triggers | check-pr"
+    description: "Command to run: validate | render | plan | apply | run | exec | env-warm | status | doctor | inspect | delete-triggers | check-pr"
     required: true
     default: "plan"
   dir:
@@ -18,7 +18,7 @@ inputs:
     required: false
     default: ""
   automation:
-    description: "Automation name (for run/exec), environment name (for env-warm), or Interaction ID (for inspect)"
+    description: "Automation name (for run/exec/render), environment name (for env-warm), or Interaction ID (for inspect)"
     required: false
     default: ""
   environment:
@@ -84,6 +84,21 @@ outputs:
   environment_id:
     description: "Active Gemini Managed Agents environment_id (populated when command is 'exec' or 'env-warm')"
     value: ${{ steps.exec.outputs.environment_id }}
+  prompt:
+    description: "Compiled automation prompt + run contract (populated when command is 'render')"
+    value: ${{ steps.exec.outputs.prompt }}
+  model:
+    description: "Resolved model for the rendered automation binding (populated when command is 'render')"
+    value: ${{ steps.exec.outputs.model }}
+  enabled:
+    description: "Whether the rendered automation is enabled ('true'/'false', populated when command is 'render')"
+    value: ${{ steps.exec.outputs.enabled }}
+  provider:
+    description: "Resolved provider name for the rendered automation (populated when command is 'render')"
+    value: ${{ steps.exec.outputs.provider }}
+  prompt_sha256:
+    description: "SHA-256 of the rendered prompt (populated when command is 'render')"
+    value: ${{ steps.exec.outputs.prompt_sha256 }}
 
 runs:
   using: "composite"
@@ -140,10 +155,15 @@ runs:
         if [ "${INPUT_RESPECT_ENABLED}" = "true" ]; then
           RESPECT_FLAG="--respect-enabled"
         fi
-        PROVIDER_ARGS=()
-        if [ -n "${INPUT_PROVIDER}" ]; then
-          PROVIDER_ARGS=(--provider "${INPUT_PROVIDER}")
-        fi
+        run_af() {
+          local sub="$1"
+          shift
+          local args=("$sub" --dir "${INPUT_DIR}")
+          if [ -n "${INPUT_PROVIDER}" ]; then
+            args+=(--provider "${INPUT_PROVIDER}")
+          fi
+          "$BIN" "${args[@]}" "$@"
+        }
 
         CACHED_ENV_ID=""
         if [ -s "${ENV_CACHE_FILE}" ]; then
@@ -158,14 +178,30 @@ runs:
         RC=0
         case "${INPUT_COMMAND}" in
           validate)
-            VAL_ARGS=(validate --dir "${INPUT_DIR}")
+            VAL_EXTRA=()
             if [ "${INPUT_STRICT}" = "true" ]; then
-              VAL_ARGS+=(--strict)
+              VAL_EXTRA+=(--strict)
             fi
-            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
-              VAL_ARGS+=("${PROVIDER_ARGS[@]}")
+            run_af validate "${VAL_EXTRA[@]}" || RC=$?
+            ;;
+          render)
+            if [ -z "${INPUT_AUTOMATION}" ]; then
+              echo "Error: inputs.automation is required when command=render" >&2
+              exit 2
             fi
-            "$BIN" "${VAL_ARGS[@]}" || RC=$?
+            RENDER_JSON="$(run_af render --format json "${INPUT_AUTOMATION}")" || RC=$?
+            if [ "${RC}" -eq 0 ]; then
+              DELIM="EOF_PROMPT_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+              {
+                echo "enabled=$(jq -r '.enabled' <<< "$RENDER_JSON")"
+                echo "model=$(jq -r '.model // ""' <<< "$RENDER_JSON")"
+                echo "provider=$(jq -r '.provider // ""' <<< "$RENDER_JSON")"
+                echo "prompt_sha256=$(jq -r '.prompt_sha256 // ""' <<< "$RENDER_JSON")"
+                echo "prompt<<${DELIM}"
+                jq -r '.prompt' <<< "$RENDER_JSON"
+                echo "${DELIM}"
+              } >> "$GITHUB_OUTPUT"
+            fi
             ;;
           check-pr)
             if [ -z "${GITHUB_HEAD_REF:-}" ]; then
@@ -203,14 +239,11 @@ runs:
             fi
             ;;
           plan)
-            PLAN_ARGS=(plan --dir "${INPUT_DIR}" --markdown)
+            PLAN_EXTRA=(--markdown)
             if [ -n "${PRUNE_FLAG}" ]; then
-              PLAN_ARGS+=("${PRUNE_FLAG}")
+              PLAN_EXTRA+=("${PRUNE_FLAG}")
             fi
-            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
-              PLAN_ARGS+=("${PROVIDER_ARGS[@]}")
-            fi
-            PLAN_MD="$("$BIN" "${PLAN_ARGS[@]}")" || RC=$?
+            PLAN_MD="$(run_af plan "${PLAN_EXTRA[@]}")" || RC=$?
             if [ "${RC}" -eq 0 ]; then
               echo "$PLAN_MD"
               {
@@ -221,46 +254,35 @@ runs:
             fi
             ;;
           apply)
-            APPLY_ARGS=(apply --dir "${INPUT_DIR}")
+            APPLY_EXTRA=()
             if [ -n "${PRUNE_FLAG}" ]; then
-              APPLY_ARGS+=("${PRUNE_FLAG}")
+              APPLY_EXTRA+=("${PRUNE_FLAG}")
             fi
-            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
-              APPLY_ARGS+=("${PROVIDER_ARGS[@]}")
-            fi
-            "$BIN" "${APPLY_ARGS[@]}" || RC=$?
+            run_af apply "${APPLY_EXTRA[@]}" || RC=$?
             ;;
           run)
             if [ -z "${INPUT_AUTOMATION}" ]; then
               echo "Error: inputs.automation is required when command=run" >&2
               exit 2
             fi
-            RUN_ARGS=(run --dir "${INPUT_DIR}")
-            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
-              RUN_ARGS+=("${PROVIDER_ARGS[@]}")
-            fi
-            RUN_ARGS+=("${INPUT_AUTOMATION}")
-            "$BIN" "${RUN_ARGS[@]}" || RC=$?
+            run_af run "${INPUT_AUTOMATION}" || RC=$?
             ;;
           exec)
             if [ -z "${INPUT_AUTOMATION}" ]; then
               echo "Error: inputs.automation is required when command=exec" >&2
               exit 2
             fi
-            EXEC_ARGS=(exec --dir "${INPUT_DIR}" --write-environment-id "${ENV_NEW_FILE}")
-            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
-              EXEC_ARGS+=("${PROVIDER_ARGS[@]}")
-            fi
+            EXEC_EXTRA=(--write-environment-id "${ENV_NEW_FILE}")
             if [ -n "${RESPECT_FLAG}" ]; then
-              EXEC_ARGS+=("${RESPECT_FLAG}")
+              EXEC_EXTRA+=("${RESPECT_FLAG}")
             fi
             if [ "${INPUT_FRESH_ENVIRONMENT}" = "true" ]; then
-              EXEC_ARGS+=(--fresh-environment)
+              EXEC_EXTRA+=(--fresh-environment)
             elif [ -n "${SELECTED_ENV_ID}" ]; then
-              EXEC_ARGS+=(--environment-id "${SELECTED_ENV_ID}")
+              EXEC_EXTRA+=(--environment-id "${SELECTED_ENV_ID}")
             fi
-            EXEC_ARGS+=("${INPUT_AUTOMATION}")
-            "$BIN" "${EXEC_ARGS[@]}" || RC=$?
+            EXEC_EXTRA+=("${INPUT_AUTOMATION}")
+            run_af exec "${EXEC_EXTRA[@]}" || RC=$?
             ;;
           env-warm)
             ENV_TARGET="${INPUT_ENVIRONMENT}"
@@ -268,44 +290,27 @@ runs:
               ENV_TARGET="${INPUT_AUTOMATION}"
             fi
             ENV_ARGS=(env warm --dir "${INPUT_DIR}" --write-environment-id "${ENV_NEW_FILE}")
-            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
-              ENV_ARGS+=("${PROVIDER_ARGS[@]}")
+            if [ -n "${INPUT_PROVIDER}" ]; then
+              ENV_ARGS+=(--provider "${INPUT_PROVIDER}")
             fi
             ENV_ARGS+=("${ENV_TARGET}")
             "$BIN" "${ENV_ARGS[@]}" || RC=$?
             ;;
           status)
-            STATUS_ARGS=(status --dir "${INPUT_DIR}")
-            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
-              STATUS_ARGS+=("${PROVIDER_ARGS[@]}")
-            fi
-            "$BIN" "${STATUS_ARGS[@]}" || RC=$?
+            run_af status || RC=$?
             ;;
           doctor)
-            DOC_ARGS=(doctor --dir "${INPUT_DIR}")
-            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
-              DOC_ARGS+=("${PROVIDER_ARGS[@]}")
-            fi
-            "$BIN" "${DOC_ARGS[@]}" || RC=$?
+            run_af doctor || RC=$?
             ;;
           delete-triggers)
-            DEL_ARGS=(delete-triggers --dir "${INPUT_DIR}")
-            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
-              DEL_ARGS+=("${PROVIDER_ARGS[@]}")
-            fi
-            "$BIN" "${DEL_ARGS[@]}" || RC=$?
+            run_af delete-triggers || RC=$?
             ;;
           inspect)
             if [ -z "${INPUT_AUTOMATION}" ]; then
               echo "Error: inputs.automation (interaction ID) is required when command=inspect" >&2
               exit 2
             fi
-            INSPECT_ARGS=(inspect --dir "${INPUT_DIR}")
-            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
-              INSPECT_ARGS+=("${PROVIDER_ARGS[@]}")
-            fi
-            INSPECT_ARGS+=("${INPUT_AUTOMATION}")
-            "$BIN" "${INSPECT_ARGS[@]}" || RC=$?
+            run_af inspect "${INPUT_AUTOMATION}" || RC=$?
             ;;
           *)
             echo "Unknown command: ${INPUT_COMMAND}" >&2

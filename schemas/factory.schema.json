@@ -3,7 +3,7 @@
   "$id": "https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/factory.schema.json",
   "title": "Agent Factory Manifest (factory.yaml)",
   "type": "object",
-  "required": ["apiVersion", "kind", "metadata", "defaults"],
+  "required": ["apiVersion", "kind", "metadata"],
   "oneOf": [
     { "required": ["provider"] },
     { "required": ["providers"] }
@@ -105,15 +105,25 @@
   "$defs": {
     "providerConfig": {
       "type": "object",
-      "required": ["type", "agent"],
+      "required": ["type"],
       "additionalProperties": false,
       "properties": {
-        "type": { "type": "string", "enum": ["gemini-triggers", "gemini-interactions"] },
-        "agent": { "type": "string", "examples": ["antigravity-preview-09-2026"] },
+        "type": { "type": "string", "enum": ["gemini-triggers", "gemini-interactions", "claude-code-schedule", "claude-code-action"] },
+        "agent": { "type": "string", "examples": ["antigravity-preview-09-2026"], "description": "Required for Gemini providers." },
         "model": { "type": "string", "description": "Optional default model for automations bound to this provider." },
-        "api_key_env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "Optional environment variable holding the API key (defaults to GEMINI_API_KEY)." },
-        "base_url": { "type": "string", "format": "uri", "description": "Optional API base URL override for this provider." }
-      }
+        "api_key_env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "Optional environment variable holding the API key (Gemini providers only; defaults to GEMINI_API_KEY)." },
+        "base_url": { "type": "string", "format": "uri", "description": "Optional API base URL override (Gemini providers only)." }
+      },
+      "allOf": [
+        {
+          "if": { "properties": { "type": { "enum": ["gemini-triggers", "gemini-interactions"] } } },
+          "then": { "required": ["agent"] }
+        },
+        {
+          "if": { "properties": { "type": { "enum": ["claude-code-schedule", "claude-code-action"] } } },
+          "then": { "not": { "anyOf": [{ "required": ["agent"] }, { "required": ["api_key_env"] }, { "required": ["base_url"] }] } }
+        }
+      ]
     },
     "verifyStep": {
       "type": "object",

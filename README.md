@@ -99,6 +99,12 @@ agent-factory validate --dir .agent-factory --template-dir home=../home/template
 
 `factory.yaml` supports multiple named providers under `providers:` (keyed by name), and each automation can bind to a single `provider:` or fan out across `providers: [...]` (inheriting `defaults.provider` or `defaults.providers` when omitted). The legacy singular `provider:` block remains supported in `agent-factory/v1` as an implicit `default` provider.
 
+Supported provider types:
+- `gemini-triggers`: Declarative scheduled triggers on Gemini API (`plan`, `apply`, `run`, `status`, `delete-triggers`).
+- `gemini-interactions`: Direct background Gemini Interactions runner (`exec`, `env warm`, `inspect`).
+- `claude-code-schedule`: Externally scheduled Claude Code `/schedule` cloud tasks (no remote API; use `render` for checked-in prompts + bootstrap snippet, and `check-pr` to verify PRs).
+- `claude-code-action`: GitHub Actions workflows using `anthropics/claude-code-action@v1` (use `render` / Action `command: render` for compiled prompt, model, and `enabled` outputs, and `check-pr` to verify PRs).
+
 ```yaml
 # factory.yaml
 providers:
@@ -111,6 +117,11 @@ providers:
     agent: antigravity-preview-09-2026
     api_key_env: GEMINI_API_KEY         # optional env var override (default: GEMINI_API_KEY)
     # base_url: https://...             # optional API base URL override
+  claude-schedule:
+    type: claude-code-schedule          # no agent, environments/, or Gemini token caps required
+  claude-action:
+    type: claude-code-action
+    model: claude-sonnet-4-6
 
 defaults:
   provider: triggers                    # or providers: [triggers, interactions]
@@ -120,10 +131,27 @@ Bind individual automations to one or more providers:
 
 ```yaml
 # automations/backlog-fixit.yaml
-providers: [triggers, interactions]     # or provider: interactions
+providers: [triggers, interactions]     # or provider: claude-schedule
 ```
 
-CLI commands route automatically to each automation's bound provider(s) (`plan`, `apply`, `run`, `status`, and `delete-triggers` operate on `gemini-triggers` providers; `exec` operates on `gemini-interactions` bindings), and accept `--provider <name>` to filter or target a specific provider.
+CLI commands route automatically to each automation's bound provider(s) (`plan`, `apply`, `run`, `status`, and `delete-triggers` operate on `gemini-triggers`; `exec` operates on `gemini-interactions`; `render` compiles prompts + run contracts for Claude Code or local inspection), and accept `--provider <name>` to filter or target a specific provider.
+
+For `claude-code-action` workflows in GitHub Actions:
+
+```yaml
+- id: af
+  uses: snackpackgames/agent-factory@main
+  with:
+    command: render
+    automation: pr-triage
+    provider: claude-action
+- if: steps.af.outputs.enabled == 'true'
+  uses: anthropics/claude-code-action@v1
+  with:
+    claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+    prompt: ${{ steps.af.outputs.prompt }}
+    claude_args: --model ${{ steps.af.outputs.model }}
+```
 
 ---
 
@@ -223,6 +251,7 @@ A prompt hash or model that differs from the base config is a warning, since the
 | Command | Description |
 | :--- | :--- |
 | `agent-factory validate` | Offline YAML schema validation, budget-cap check, and template rendering (`--json`, `--strict`, `--provider`) |
+| `agent-factory render` | Renders compiled prompt + run contract (`--format prompt\|json\|bootstrap`, `--out`, `--all --out-dir`, `--provider`, `--respect-enabled`) |
 | `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify` (`--base`, `--branch`, `--body-file`, `--markdown`, `--no-verify`) |
 | `agent-factory plan` | Diffs `.agent-factory/` against live Gemini Triggers and verifies declared credentials exist (`--markdown`, `--detailed-exitcode`, `--prune`, `--provider`) |
 | `agent-factory apply` | Reconciles live triggers (`POST` / `PATCH`, pauses `enabled: false`, optionally `--prune` orphans, `--provider`) |
