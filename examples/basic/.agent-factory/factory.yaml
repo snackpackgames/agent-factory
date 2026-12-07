@@ -6,11 +6,16 @@ metadata:
   repo: owner/my-project
   default_branch: main
 
-provider:
-  type: gemini-triggers
-  agent: antigravity-preview-09-2026
+providers:
+  triggers:
+    type: gemini-triggers
+    agent: antigravity-preview-09-2026
+  interactions:
+    type: gemini-interactions
+    agent: antigravity-preview-09-2026
 
 defaults:
+  provider: triggers
   time_zone: America/Los_Angeles
   model: gemini-3.8-flash
   max_total_tokens: 400000
@@ -22,3 +27,16 @@ credentials:
   - id: github-my-project-pat
     type: bearer_token
     description: Fine-grained GitHub PAT scoped to owner/my-project (Contents, Issues, PRs R/W)
+
+# Anchors for agent PRs, enforced by `agent-factory check-pr` (always read from the
+# PR's base branch, so an agent cannot loosen them in the PR under review).
+guardrails:
+  branch_root: af/                # each automation's PRs use af/<automation>/...
+  frozen_paths:                   # agent PRs touching these fail the check
+    - .agent-factory/**
+    - .github/workflows/**
+    - verify/**
+  hidden_verify:                  # re-run on every agent PR, never shown in prompts
+    - name: smoke
+      run: ./verify/smoke.sh
+  max_daily_tokens: 2000000       # validate fails if the worst-case daily spend exceeds this

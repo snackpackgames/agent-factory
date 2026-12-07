@@ -192,3 +192,101 @@ func TestApplyStatusOnlyPatchVsImmutableReplace(t *testing.T) {
 		t.Errorf("expected immutable change on trg-wf-1 to recreate trigger, got created=%+v", api.created)
 	}
 }
+
+func TestComputePlanMultiProviderSkipsInteractionsAndProtectsSiblingOrphans(t *testing.T) {
+	env := config.Environment{
+		APIVersion: config.APIVersion,
+		Kind:       "Environment",
+		Metadata:   config.EnvironmentMetadata{Name: "default"},
+		Sandbox:    config.SandboxConfig{Type: "remote"},
+	}
+	trigFast := config.ProviderConfig{Type: config.ProviderTypeGeminiTriggers, Agent: "agent-fast", Model: "gemini-3.5-flash-lite"}
+	trigDeep := config.ProviderConfig{Type: config.ProviderTypeGeminiTriggers, Agent: "agent-deep", Model: "gemini-4-hydrogen"}
+	interCfg := config.ProviderConfig{Type: config.ProviderTypeGeminiInteractions, Agent: "agent-exec"}
+
+	loaded := &config.LoadedFactory{
+		Factory: config.Factory{
+			Metadata: config.FactoryMetadata{Name: "studio"},
+		},
+		Providers: map[string]config.ProviderConfig{
+			"triggers-fast": trigFast,
+			"triggers-deep": trigDeep,
+			"interactions":  interCfg,
+		},
+		Environments: map[string]config.Environment{"default": env},
+		Automations: []config.ResolvedAutomation{
+			{
+				DisplayName:             "studio/triage",
+				Name:                    "triage",
+				Enabled:                 true,
+				Schedule:                "0 2 * * *",
+				TimeZone:                "UTC",
+				ProviderName:            "triggers-fast",
+				ProviderNames:           []string{"triggers-fast", "interactions"},
+				MaxTotalTokens:          100000,
+				ExecutionTimeoutSeconds: 600,
+				MaxConsecutiveFailures:  3,
+				EnvironmentName:         "default",
+				Environment:             env,
+				Providers: []config.ProviderBinding{
+					{ProviderName: "triggers-fast", Provider: trigFast, DisplayName: "studio/triage", Agent: trigFast.Agent, Model: trigFast.Model, RenderedPrompt: "triage"},
+					{ProviderName: "interactions", Provider: interCfg, DisplayName: "studio/triage", Agent: interCfg.Agent, Model: "gemini-3.8-flash", RenderedPrompt: "triage"},
+				},
+			},
+			{
+				DisplayName:             "studio/fixit",
+				Name:                    "fixit",
+				Enabled:                 true,
+				Schedule:                "0 3 * * *",
+				TimeZone:                "UTC",
+				ProviderName:            "triggers-deep",
+				ProviderNames:           []string{"triggers-deep"},
+				MaxTotalTokens:          200000,
+				ExecutionTimeoutSeconds: 600,
+				MaxConsecutiveFailures:  3,
+				EnvironmentName:         "default",
+				Environment:             env,
+				Providers: []config.ProviderBinding{
+					{ProviderName: "triggers-deep", Provider: trigDeep, DisplayName: "studio/fixit", Agent: trigDeep.Agent, Model: trigDeep.Model, RenderedPrompt: "fixit"},
+				},
+			},
+		},
+	}
+
+	liveFixit := BuildDesiredTriggerForBinding(loaded.Automations[1], loaded.Automations[1].Providers[0])
+	liveFixit.ID = "trg-fixit-1"
+
+	// Full plan: creates studio/triage (triggers-fast), leaves studio/fixit unchanged, skips interactions binding.
+	fullPlan := ComputePlan(loaded, []gemini.Trigger{liveFixit}, nil, false)
+	if fullPlan.SkippedNonTriggerBindings != 1 {
+		t.Fatalf("SkippedNonTriggerBindings = %d, want 1", fullPlan.SkippedNonTriggerBindings)
+	}
+	if len(fullPlan.Actions) != 2 {
+		t.Fatalf("got %d actions, want 2: %+v", len(fullPlan.Actions), fullPlan.Actions)
+	}
+	if fullPlan.Actions[0].Type != ActionCreate || fullPlan.Actions[0].DisplayName != "studio/triage" || fullPlan.Actions[0].ProviderName != "triggers-fast" {
+		t.Errorf("action[0] = %+v", fullPlan.Actions[0])
+	}
+	if fullPlan.Actions[1].Type != ActionUnchanged || fullPlan.Actions[1].DisplayName != "studio/fixit" {
+		t.Errorf("action[1] = %+v", fullPlan.Actions[1])
+	}
+
+	// Filtered plan for triggers-fast with OwnedDisplayNames containing sibling triggers-deep's studio/fixit:
+	// studio/fixit MUST NOT be marked as an orphan/delete!
+	filtered := ComputePlanWithOptions(loaded, []gemini.Trigger{liveFixit}, nil, PlanOptions{
+		Prune:         true,
+		ProviderNames: []string{"triggers-fast"},
+		OwnedDisplayNames: map[string]bool{
+			"studio/triage": true,
+			"studio/fixit":  true,
+		},
+		ProviderLabel: "triggers-fast",
+	})
+	if len(filtered.Actions) != 1 || filtered.Actions[0].DisplayName != "studio/triage" {
+		t.Fatalf("filtered plan should only act on studio/triage and not orphan studio/fixit: %+v", filtered.Actions)
+	}
+	txt := FormatPlanText(filtered)
+	if !strings.Contains(txt, "provider: triggers-fast") || !strings.Contains(txt, "non-trigger providers") {
+		t.Errorf("unexpected plan text:\n%s", txt)
+	}
+}
