@@ -317,4 +317,58 @@ func TestSelectEnvProvider(t *testing.T) {
 	if _, err := SelectEnvProvider(lf, "default", ""); err == nil || !strings.Contains(err.Error(), "pass --provider") {
 		t.Fatalf("expected ambiguity error for SelectEnvProvider, got: %v", err)
 	}
+
+	// Single-provider Claude-only factory rejects env warm cleanly.
+	claudeDir := t.TempDir()
+	writeTestFile(t, filepath.Join(claudeDir, "factory.yaml"), `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: claude-only }
+providers:
+  cs: { type: claude-code-schedule }
+`)
+	writeTestFile(t, filepath.Join(claudeDir, "automations/a.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata: { name: a }
+schedule: "0 2 * * *"
+prompt: { inline: hi }
+`)
+	clf, err := config.Load(claudeDir, config.LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load claude-only: %v", err)
+	}
+	if _, err := SelectEnvProvider(clf, "default", ""); err == nil || !strings.Contains(err.Error(), "no provider that supports") {
+		t.Fatalf("expected no env-warm provider error, got: %v", err)
+	}
+}
+
+func TestProviderHelpersAndGeminiClientGuards(t *testing.T) {
+	t.Setenv(DefaultGeminiBaseURLEnv, "https://env-override.example/v1beta/")
+	if got := ResolveBaseURL(config.ProviderConfig{Type: config.ProviderTypeGeminiTriggers}); got != "https://env-override.example/v1beta" {
+		t.Errorf("ResolveBaseURL env override = %q", got)
+	}
+
+	// Non-Gemini provider rejected by NewGeminiClient.
+	if _, err := NewGeminiClient("cs", config.ProviderConfig{Type: config.ProviderTypeClaudeCodeSchedule}); err == nil || !strings.Contains(err.Error(), "does not use the Gemini API") {
+		t.Fatalf("expected non-Gemini error, got: %v", err)
+	}
+
+	lf := loadMultiProviderFactory(t)
+	all, err := SelectProviders(lf, "")
+	if err != nil || len(all) != 7 {
+		t.Fatalf("SelectProviders all = %d, err=%v", len(all), err)
+	}
+	one, err := SelectProviders(lf, "claude-act")
+	if err != nil || len(one) != 1 || one[0].Name != "claude-act" {
+		t.Fatalf("SelectProviders(claude-act) = %+v, err=%v", one, err)
+	}
+	if _, err := SelectProviders(lf, "missing"); err == nil {
+		t.Error("expected unknown provider error")
+	}
+
+	owned := CollectOwnedTriggerNames(lf, []string{"triggers-us"})
+	if !owned["studio/hybrid"] || !owned["studio/fanout-triggers@triggers-us"] || owned["studio/fanout-triggers@triggers-alt"] {
+		t.Errorf("unexpected owned triggers: %+v", owned)
+	}
 }

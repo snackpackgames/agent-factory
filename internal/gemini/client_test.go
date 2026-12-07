@@ -1,10 +1,14 @@
 package gemini
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -235,3 +239,135 @@ func TestCredentialPrefixSerialization(t *testing.T) {
 	}
 }
 
+type rtFunc func(*http.Request) (*http.Response, error)
+
+func (f rtFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func jsonResp(status int, v any) *http.Response {
+	var body []byte
+	if v != nil {
+		body, _ = json.Marshal(v)
+	}
+	return &http.Response{
+		StatusCode: status,
+		Body:       io.NopCloser(bytes.NewReader(body)),
+		Header:     http.Header{"Content-Type": []string{"application/json"}},
+	}
+}
+
+func TestClientAllMethodsPaginationAndErrors(t *testing.T) {
+	var calls []string
+	c := NewClient("key-xyz")
+	c.BaseURL = "https://mock.gemini.invalid/v1beta"
+	c.HTTPClient = &http.Client{
+		Transport: rtFunc(func(r *http.Request) (*http.Response, error) {
+			if r.Header.Get("x-goog-api-key") != "key-xyz" {
+				t.Errorf("unexpected api key header %q", r.Header.Get("x-goog-api-key"))
+			}
+			calls = append(calls, r.Method+" "+r.URL.RequestURI())
+			switch {
+			case r.Method == http.MethodGet && r.URL.Path == "/v1beta/triggers":
+				if r.URL.Query().Get("page_token") == "p2" {
+					return jsonResp(200, TriggerListResponse{Triggers: []Trigger{{ID: "t2", DisplayName: "f/b"}}}), nil
+				}
+				return jsonResp(200, TriggerListResponse{
+					Triggers:      []Trigger{{ID: "t1", DisplayName: "f/a"}},
+					NextPageToken: "p2",
+				}), nil
+			case r.Method == http.MethodGet && r.URL.Path == "/v1beta/triggers/t1":
+				return jsonResp(200, map[string]any{"id": "t1", "status": "active"}), nil
+			case r.Method == http.MethodPatch && r.URL.Path == "/v1beta/triggers/t1":
+				return jsonResp(200, Trigger{ID: "t1", Status: "paused"}), nil
+			case r.Method == http.MethodDelete && r.URL.Path == "/v1beta/triggers/t1":
+				return jsonResp(204, nil), nil
+			case r.Method == http.MethodPost && r.URL.Path == "/v1beta/triggers/t1/executions":
+				return jsonResp(200, TriggerExecution{ID: "ex-1", Status: "running"}), nil
+			case r.Method == http.MethodGet && r.URL.Path == "/v1beta/triggers/t1/executions":
+				return jsonResp(200, TriggerExecutionListResponse{TriggerExecutions: []TriggerExecution{{ID: "ex-1", Status: "succeeded"}}}), nil
+			case r.Method == http.MethodGet && r.URL.Path == "/v1beta/triggers/t2/executions":
+				return jsonResp(200, TriggerExecutionListResponse{Executions: []TriggerExecution{{ID: "ex-2", Status: "failed"}}}), nil
+			case r.Method == http.MethodPost && r.URL.Path == "/v1beta/interactions":
+				return jsonResp(200, InteractionResponse{ID: "int-1", Status: "queued", EnvironmentID: "env-1"}), nil
+			case r.Method == http.MethodGet && r.URL.Path == "/v1beta/interactions/int-1":
+				return jsonResp(200, InteractionResponse{
+					ID:      "int-1",
+					Status:  "completed",
+					Outputs: []InputPart{{Type: "text", Text: "Done from outputs"}},
+					Usage:   &InteractionUsage{TotalTokens: 42},
+				}), nil
+			case r.Method == http.MethodPost && r.URL.Path == "/v1beta/interactions/int-1/cancel":
+				return jsonResp(200, nil), nil
+			case r.Method == http.MethodGet && r.URL.Path == "/v1beta/credentials":
+				if r.URL.Query().Get("page_token") == "c2" {
+					return jsonResp(200, CredentialListResponse{Credentials: []Credential{{ID: "cred-2"}}}), nil
+				}
+				return jsonResp(200, CredentialListResponse{Credentials: []Credential{{ID: "cred-1"}}, NextPageToken: "c2"}), nil
+			case r.Method == http.MethodPatch && r.URL.Path == "/v1beta/credentials/cred-1":
+				return jsonResp(200, Credential{ID: "cred-1", Status: "active"}), nil
+			case r.Method == http.MethodDelete && r.URL.Path == "/v1beta/credentials/cred-1":
+				return jsonResp(204, nil), nil
+			default:
+				return &http.Response{
+					StatusCode: 404,
+					Body:       io.NopCloser(strings.NewReader("missing resource")),
+					Header:     make(http.Header),
+				}, nil
+			}
+		}),
+	}
+
+	ctx := context.Background()
+
+	trigs, err := c.ListTriggers(ctx)
+	if err != nil || len(trigs) != 2 || trigs[0].ID != "t1" || trigs[1].ID != "t2" {
+		t.Fatalf("ListTriggers pagination = %+v, err=%v", trigs, err)
+	}
+	if raw, err := c.GetTriggerRaw(ctx, "t1"); err != nil || raw["id"] != "t1" {
+		t.Fatalf("GetTriggerRaw = %+v, err=%v", raw, err)
+	}
+	if upd, err := c.UpdateTrigger(ctx, "t1", map[string]any{"status": "paused"}); err != nil || upd.Status != "paused" {
+		t.Fatalf("UpdateTrigger = %+v, err=%v", upd, err)
+	}
+	if err := c.DeleteTrigger(ctx, "t1"); err != nil {
+		t.Fatalf("DeleteTrigger: %v", err)
+	}
+	if ex, err := c.RunTrigger(ctx, "t1"); err != nil || ex.ID != "ex-1" {
+		t.Fatalf("RunTrigger = %+v, err=%v", ex, err)
+	}
+	if exs, err := c.ListTriggerExecutions(ctx, "t1"); err != nil || len(exs) != 1 || exs[0].ID != "ex-1" {
+		t.Fatalf("ListTriggerExecutions(t1) = %+v, err=%v", exs, err)
+	}
+	if exs, err := c.ListTriggerExecutions(ctx, "t2"); err != nil || len(exs) != 1 || exs[0].ID != "ex-2" {
+		t.Fatalf("ListTriggerExecutions(t2) = %+v, err=%v", exs, err)
+	}
+	if inter, err := c.CreateInteraction(ctx, map[string]any{"input": "hi"}); err != nil || inter.ID != "int-1" {
+		t.Fatalf("CreateInteraction = %+v, err=%v", inter, err)
+	}
+	inter, err := c.GetInteraction(ctx, "int-1")
+	if err != nil || inter.ExtractText() != "Done from outputs" {
+		t.Fatalf("GetInteraction = %+v, err=%v", inter, err)
+	}
+	if raw, err := c.GetInteractionRaw(ctx, "int-1"); err != nil || raw["id"] != "int-1" {
+		t.Fatalf("GetInteractionRaw = %+v, err=%v", raw, err)
+	}
+	if err := c.CancelInteraction(ctx, "int-1"); err != nil {
+		t.Fatalf("CancelInteraction: %v", err)
+	}
+	creds, err := c.ListCredentials(ctx)
+	if err != nil || len(creds) != 2 {
+		t.Fatalf("ListCredentials pagination = %+v, err=%v", creds, err)
+	}
+	if rot, err := c.RotateCredential(ctx, "cred-1", "bearer_token", "newtok"); err != nil || rot.ID != "cred-1" {
+		t.Fatalf("RotateCredential = %+v, err=%v", rot, err)
+	}
+	if err := c.DeleteCredential(ctx, "cred-1"); err != nil {
+		t.Fatalf("DeleteCredential: %v", err)
+	}
+
+	// Non-2xx returns structured *APIError.
+	_, err = c.GetInteraction(ctx, "unknown")
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != 404 || !strings.Contains(apiErr.Error(), "HTTP 404") {
+		t.Fatalf("expected 404 *APIError, got: %v", err)
+	}
+}

@@ -1,0 +1,799 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/snackpackgames/agent-factory/internal/config"
+	"github.com/snackpackgames/agent-factory/internal/gemini"
+)
+
+// mockGeminiServer is a thread-safe, stateful in-memory mock of the Gemini
+// Developer API v1beta Triggers, Interactions, and Credentials endpoints.
+type mockGeminiServer struct {
+	mu           sync.Mutex
+	expectedKey  string
+	nextTrigID   int
+	nextInterID  int
+	nextExecID   int
+	triggers     map[string]gemini.Trigger
+	executions   map[string][]gemini.TriggerExecution
+	interactions map[string]*mockInteraction
+	credentials  map[string]gemini.Credential
+	expiredEnvID string
+	// If >0, background interactions stay in_progress on first poll with this token count.
+	inProgressTokens int64
+	canceledIDs      []string
+}
+
+type mockInteraction struct {
+	resp      gemini.InteractionResponse
+	pollCount int
+	canceled  bool
+}
+
+func newMockGeminiServer(expectedKey string) *mockGeminiServer {
+	return &mockGeminiServer{
+		expectedKey:  expectedKey,
+		triggers:     make(map[string]gemini.Trigger),
+		executions:   make(map[string][]gemini.TriggerExecution),
+		interactions: make(map[string]*mockInteraction),
+		credentials:  make(map[string]gemini.Credential),
+	}
+}
+
+func (m *mockGeminiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if m.expectedKey != "" && r.Header.Get("x-goog-api-key") != m.expectedKey {
+		http.Error(w, "invalid api key", http.StatusUnauthorized)
+		return
+	}
+
+	path := strings.TrimPrefix(r.URL.Path, "/v1beta")
+	switch {
+	// --- Triggers ---
+	case r.Method == http.MethodGet && path == "/triggers":
+		list := make([]gemini.Trigger, 0, len(m.triggers))
+		for _, tr := range m.triggers {
+			list = append(list, tr)
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].DisplayName < list[j].DisplayName })
+		writeJSON(w, 200, gemini.TriggerListResponse{Triggers: list})
+
+	case r.Method == http.MethodPost && path == "/triggers":
+		var tr gemini.Trigger
+		if err := json.NewDecoder(r.Body).Decode(&tr); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		m.nextTrigID++
+		tr.ID = fmt.Sprintf("trg-%d", m.nextTrigID)
+		tr.Status = "active"
+		tr.NextRunTime = "2026-12-08T10:00:00Z"
+		m.triggers[tr.ID] = tr
+		writeJSON(w, 200, tr)
+
+	case strings.HasPrefix(path, "/triggers/") && strings.HasSuffix(path, "/executions"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/triggers/"), "/executions")
+		if _, ok := m.triggers[id]; !ok {
+			http.Error(w, "trigger not found", 404)
+			return
+		}
+		if r.Method == http.MethodPost {
+			m.nextExecID++
+			m.nextInterID++
+			interID := fmt.Sprintf("int-%d", m.nextInterID)
+			m.interactions[interID] = &mockInteraction{
+				resp: gemini.InteractionResponse{
+					ID:            interID,
+					Status:        "completed",
+					EnvironmentID: "env-trig-1",
+					OutputText:    "Trigger run ok",
+					Usage:         &gemini.InteractionUsage{TotalInputTokens: 100, TotalOutputTokens: 50, TotalTokens: 150},
+				},
+			}
+			ex := gemini.TriggerExecution{
+				ID:            fmt.Sprintf("exec-%d", m.nextExecID),
+				Status:        "succeeded",
+				InteractionID: interID,
+				EnvironmentID: "env-trig-1",
+				StartTime:     "2026-12-07T02:00:00Z",
+				EndTime:       "2026-12-07T02:01:00Z",
+			}
+			m.executions[id] = append([]gemini.TriggerExecution{ex}, m.executions[id]...)
+			writeJSON(w, 200, ex)
+			return
+		}
+		if r.Method == http.MethodGet {
+			writeJSON(w, 200, gemini.TriggerExecutionListResponse{TriggerExecutions: m.executions[id]})
+			return
+		}
+		http.Error(w, "method not allowed", 405)
+
+	case strings.HasPrefix(path, "/triggers/"):
+		id := strings.TrimPrefix(path, "/triggers/")
+		tr, ok := m.triggers[id]
+		if !ok {
+			http.Error(w, "trigger not found", 404)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			writeJSON(w, 200, tr)
+		case http.MethodPatch:
+			var patch map[string]any
+			_ = json.NewDecoder(r.Body).Decode(&patch)
+			if st, ok := patch["status"].(string); ok {
+				tr.Status = st
+			}
+			m.triggers[id] = tr
+			writeJSON(w, 200, tr)
+		case http.MethodDelete:
+			delete(m.triggers, id)
+			w.WriteHeader(204)
+		default:
+			http.Error(w, "method not allowed", 405)
+		}
+
+	// --- Interactions ---
+	case r.Method == http.MethodPost && path == "/interactions":
+		var payload map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		if envStr, ok := payload["environment"].(string); ok && envStr != "" && envStr == m.expiredEnvID {
+			http.Error(w, "environment expired", 404)
+			return
+		}
+		m.nextInterID++
+		id := fmt.Sprintf("int-%d", m.nextInterID)
+		envID := fmt.Sprintf("env-%d", m.nextInterID)
+		if envStr, ok := payload["environment"].(string); ok && envStr != "" {
+			envID = envStr
+		}
+		status := "completed"
+		if bg, _ := payload["background"].(bool); bg {
+			status = "queued"
+		}
+		mi := &mockInteraction{
+			resp: gemini.InteractionResponse{
+				ID:            id,
+				Status:        status,
+				EnvironmentID: envID,
+				OutputText:    "OK from mock interaction " + id,
+				Usage: &gemini.InteractionUsage{
+					TotalInputTokens:  120,
+					TotalOutputTokens: 80,
+					TotalTokens:       200,
+				},
+			},
+		}
+		m.interactions[id] = mi
+		writeJSON(w, 200, mi.resp)
+
+	case r.Method == http.MethodPost && strings.HasPrefix(path, "/interactions/") && strings.HasSuffix(path, "/cancel"):
+		id := strings.TrimSuffix(strings.TrimPrefix(path, "/interactions/"), "/cancel")
+		mi, ok := m.interactions[id]
+		if !ok {
+			http.Error(w, "interaction not found", 404)
+			return
+		}
+		mi.canceled = true
+		mi.resp.Status = "canceled"
+		m.canceledIDs = append(m.canceledIDs, id)
+		w.WriteHeader(200)
+
+	case r.Method == http.MethodGet && strings.HasPrefix(path, "/interactions/"):
+		id := strings.TrimPrefix(path, "/interactions/")
+		mi, ok := m.interactions[id]
+		if !ok {
+			http.Error(w, "interaction not found", 404)
+			return
+		}
+		if !mi.canceled && (mi.resp.Status == "queued" || mi.resp.Status == "in_progress") {
+			mi.pollCount++
+			if mi.pollCount == 1 {
+				mi.resp.Status = "in_progress"
+				if m.inProgressTokens > 0 {
+					mi.resp.Usage = &gemini.InteractionUsage{TotalTokens: m.inProgressTokens}
+				}
+			} else {
+				mi.resp.Status = "completed"
+			}
+		}
+		writeJSON(w, 200, mi.resp)
+
+	// --- Credentials ---
+	case r.Method == http.MethodGet && path == "/credentials":
+		list := make([]gemini.Credential, 0, len(m.credentials))
+		for _, c := range m.credentials {
+			list = append(list, c)
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].ID < list[j].ID })
+		writeJSON(w, 200, gemini.CredentialListResponse{Credentials: list})
+
+	case r.Method == http.MethodPost && path == "/credentials":
+		var c gemini.Credential
+		if err := json.NewDecoder(r.Body).Decode(&c); err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		c.Token = ""
+		c.Status = "active"
+		m.credentials[c.ID] = c
+		writeJSON(w, 200, c)
+
+	case strings.HasPrefix(path, "/credentials/"):
+		id := strings.TrimPrefix(path, "/credentials/")
+		c, ok := m.credentials[id]
+		if !ok {
+			http.Error(w, "credential not found", 404)
+			return
+		}
+		switch r.Method {
+		case http.MethodPatch:
+			c.Status = "active"
+			m.credentials[id] = c
+			writeJSON(w, 200, c)
+		case http.MethodDelete:
+			delete(m.credentials, id)
+			w.WriteHeader(204)
+		default:
+			http.Error(w, "method not allowed", 405)
+		}
+
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(v)
+}
+
+func captureStdout(t *testing.T, fn func() error) (string, error) {
+	t.Helper()
+	orig := os.Stdout
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	os.Stdout = w
+	var buf bytes.Buffer
+	done := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(&buf, r)
+		close(done)
+	}()
+
+	runErr := fn()
+	_ = w.Close()
+	os.Stdout = orig
+	<-done
+	_ = r.Close()
+	return buf.String(), runErr
+}
+
+// TestIntegrationExamplesBasicLifecycle exercises the entire CLI lifecycle
+// against the real examples/basic/.agent-factory directory using a stateful
+// mock Gemini API server.
+func TestIntegrationExamplesBasicLifecycle(t *testing.T) {
+	exampleDir := filepath.Join("..", "..", "examples", "basic", ".agent-factory")
+	mock := newMockGeminiServer("test-gemini-key")
+	srv := httptest.NewServer(mock)
+	defer srv.Close()
+
+	t.Setenv("GEMINI_API_KEY", "test-gemini-key")
+	t.Setenv("GEMINI_API_BASE_URL", srv.URL+"/v1beta")
+	t.Setenv("GITHUB_TOKEN", "ghp_mock_token")
+
+	// 1. validate (plain + json + --strict warning check)
+	out, err := captureStdout(t, func() error {
+		return runValidate([]string{"--dir", exampleDir})
+	})
+	if err != nil {
+		t.Fatalf("validate failed: %v", err)
+	}
+	if !strings.Contains(out, "Valid factory: my-project (2 provider(s)") {
+		t.Errorf("unexpected validate output:\n%s", out)
+	}
+
+	jsonOut, err := captureStdout(t, func() error {
+		return runValidate([]string{"--dir", exampleDir, "--json"})
+	})
+	if err != nil {
+		t.Fatalf("validate --json failed: %v", err)
+	}
+	var compiled []gemini.Trigger
+	if err := json.Unmarshal([]byte(jsonOut), &compiled); err != nil || len(compiled) < 2 {
+		t.Fatalf("invalid validate --json output (%v): %s", err, jsonOut)
+	}
+
+	if _, err := captureStdout(t, func() error {
+		return runValidate([]string{"--dir", exampleDir, "--strict"})
+	}); err == nil || !strings.Contains(err.Error(), "--strict") {
+		t.Fatalf("expected --strict warning error on examples/basic, got: %v", err)
+	}
+
+	// 2. plan before credentials exist -> detailed exit code 2 + missing credential warning
+	planOut, err := captureStdout(t, func() error {
+		return runPlan([]string{"--dir", exampleDir, "--detailed-exitcode"})
+	})
+	var exitErr *exitCodeError
+	if !errors.As(err, &exitErr) || exitErr.code != 2 {
+		t.Fatalf("expected exit code 2 on missing creds/drift, got: %v", err)
+	}
+	if !strings.Contains(planOut, "github-my-project-pat") {
+		t.Errorf("expected missing credential in plan output:\n%s", planOut)
+	}
+
+	// 3. credentials create, list, rotate
+	if _, err := captureStdout(t, func() error {
+		return runCredentials([]string{"create", "--id", "github-my-project-pat", "--basic-user", "x-oauth-basic"})
+	}); err != nil {
+		t.Fatalf("credentials create: %v", err)
+	}
+	credList, err := captureStdout(t, func() error {
+		return runCredentials([]string{"list"})
+	})
+	if err != nil || !strings.Contains(credList, "github-my-project-pat") {
+		t.Fatalf("credentials list = %q, err=%v", credList, err)
+	}
+	if _, err := captureStdout(t, func() error {
+		return runCredentials([]string{"rotate", "--id", "github-my-project-pat"})
+	}); err != nil {
+		t.Fatalf("credentials rotate: %v", err)
+	}
+
+	// 4. plan --markdown + apply + idempotent re-plan
+	mdPlan, err := captureStdout(t, func() error {
+		return runPlan([]string{"--dir", exampleDir, "--markdown", "--detailed-exitcode"})
+	})
+	if !errors.As(err, &exitErr) || exitErr.code != 2 {
+		t.Fatalf("expected exit code 2 before apply, got: %v", err)
+	}
+	if !strings.Contains(mdPlan, "`+ create`") || !strings.Contains(mdPlan, "non-trigger providers") {
+		t.Errorf("unexpected markdown plan:\n%s", mdPlan)
+	}
+
+	applyOut, err := captureStdout(t, func() error {
+		return runApply([]string{"--dir", exampleDir})
+	})
+	if err != nil {
+		t.Fatalf("apply failed: %v", err)
+	}
+	if !strings.Contains(applyOut, "+ created my-project/backlog-fixit") || !strings.Contains(applyOut, "+ created my-project/nightly-triage") {
+		t.Errorf("unexpected apply output:\n%s", applyOut)
+	}
+
+	// Re-plan must now report zero drift (exit 0).
+	replanOut, err := captureStdout(t, func() error {
+		return runPlan([]string{"--dir", exampleDir, "--detailed-exitcode"})
+	})
+	if err != nil {
+		t.Fatalf("expected zero drift after apply, got err=%v\n%s", err, replanOut)
+	}
+	if !strings.Contains(replanOut, "0 to create, 0 to update, 0 to delete, 2 unchanged, 0 orphan") {
+		t.Errorf("unexpected idempotent replan:\n%s", replanOut)
+	}
+
+	// 5. run trigger immediately + status
+	runOut, err := captureStdout(t, func() error {
+		return runTriggerNow([]string{"--dir", exampleDir, "backlog-fixit"})
+	})
+	if err != nil || !strings.Contains(runOut, "exec-1") {
+		t.Fatalf("runTriggerNow = %q, err=%v", runOut, err)
+	}
+
+	statusOut, err := captureStdout(t, func() error {
+		return runStatus([]string{"--dir", exampleDir})
+	})
+	if err != nil || !strings.Contains(statusOut, "my-project/backlog-fixit") || !strings.Contains(statusOut, "usage: input=100") {
+		t.Fatalf("status = %q, err=%v", statusOut, err)
+	}
+
+	// 6. exec auto-routes to interactions provider, polls to completion, writes env ID
+	envIDFile := filepath.Join(t.TempDir(), "env-id")
+	execOut, err := captureStdout(t, func() error {
+		return runExec([]string{"--dir", exampleDir, "--poll-interval", "5ms", "--write-environment-id", envIDFile, "backlog-fixit"})
+	})
+	if err != nil {
+		t.Fatalf("exec failed: %v\n%s", err, execOut)
+	}
+	if !strings.Contains(execOut, "provider=interactions") || !strings.Contains(execOut, "status:         completed") {
+		t.Errorf("unexpected exec output:\n%s", execOut)
+	}
+	savedEnvID, err := os.ReadFile(envIDFile)
+	if err != nil || strings.TrimSpace(string(savedEnvID)) == "" {
+		t.Fatalf("expected environment_id written to file, got %q err=%v", string(savedEnvID), err)
+	}
+
+	// 7. exec with expired cached environment_id falls back cleanly to fresh sandbox
+	mock.mu.Lock()
+	mock.expiredEnvID = "env-expired"
+	mock.mu.Unlock()
+	fallbackOut, err := captureStdout(t, func() error {
+		return runExec([]string{"--dir", exampleDir, "--poll-interval", "5ms", "--environment-id", "env-expired", "backlog-fixit"})
+	})
+	if err != nil || !strings.Contains(fallbackOut, "falling back to fresh sandbox") {
+		t.Fatalf("expected warm env fallback, err=%v\n%s", err, fallbackOut)
+	}
+
+	// 8. exec cancels interaction when cumulative token cap is exceeded while in_progress
+	mock.mu.Lock()
+	mock.inProgressTokens = 5000
+	mock.mu.Unlock()
+	_, capErr := captureStdout(t, func() error {
+		return runExec([]string{"--dir", exampleDir, "--poll-interval", "5ms", "--max-cumulative-tokens", "1000", "backlog-fixit"})
+	})
+	if capErr == nil || !strings.Contains(capErr.Error(), "max_cumulative_tokens") {
+		t.Fatalf("expected max_cumulative_tokens cancellation error, got: %v", capErr)
+	}
+	mock.mu.Lock()
+	canceledCount := len(mock.canceledIDs)
+	mock.inProgressTokens = 0
+	mock.mu.Unlock()
+	if canceledCount == 0 {
+		t.Errorf("expected mock server CancelInteraction to be called")
+	}
+
+	// 9. env warm + inspect + doctor
+	warmFile := filepath.Join(t.TempDir(), "warm-env-id")
+	warmOut, err := captureStdout(t, func() error {
+		return runEnv([]string{"warm", "--dir", exampleDir, "--poll-interval", "5ms", "--write-environment-id", warmFile, "default"})
+	})
+	if err != nil || !strings.Contains(warmOut, "provider=interactions") {
+		t.Fatalf("env warm failed: err=%v\n%s", err, warmOut)
+	}
+
+	inspectOut, err := captureStdout(t, func() error {
+		return runInspect([]string{"int-1"})
+	})
+	if err != nil || !strings.Contains(inspectOut, "Interaction int-1") {
+		t.Fatalf("inspect failed: err=%v\n%s", err, inspectOut)
+	}
+
+	docOut, err := captureStdout(t, func() error {
+		return runDoctor([]string{"--dir", exampleDir, "--provider", "triggers"})
+	})
+	if err != nil || !strings.Contains(docOut, "Probe: 3d. Full environment") {
+		t.Fatalf("doctor failed: err=%v\n%s", err, docOut)
+	}
+
+	// 10. delete-triggers + credentials delete
+	delOut, err := captureStdout(t, func() error {
+		return runDeleteTriggers([]string{"--dir", exampleDir, "--provider", "triggers"})
+	})
+	if err != nil || !strings.Contains(delOut, "Deleted 2 trigger(s)") {
+		t.Fatalf("delete-triggers failed: err=%v\n%s", err, delOut)
+	}
+	if _, err := captureStdout(t, func() error {
+		return runCredentials([]string{"delete", "--id", "github-my-project-pat"})
+	}); err != nil {
+		t.Fatalf("credentials delete: %v", err)
+	}
+}
+
+// TestIntegrationExamplesClaudeCodeLifecycle exercises examples/claude-code/.agent-factory
+// completely offline (no GEMINI_API_KEY set).
+func TestIntegrationExamplesClaudeCodeLifecycle(t *testing.T) {
+	exampleDir := filepath.Join("..", "..", "examples", "claude-code", ".agent-factory")
+	t.Setenv("GEMINI_API_KEY", "")
+
+	// Strict validate must pass with zero warnings.
+	valOut, err := captureStdout(t, func() error {
+		return runValidate([]string{"--dir", exampleDir, "--strict"})
+	})
+	if err != nil {
+		t.Fatalf("claude-code validate --strict failed: %v\n%s", err, valOut)
+	}
+	if !strings.Contains(valOut, "type=claude-code-schedule") || !strings.Contains(valOut, "type=claude-code-action") {
+		t.Errorf("unexpected validate output:\n%s", valOut)
+	}
+
+	// Render prompt, json, bootstrap, and --all cleanly offline.
+	jsonOut, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", exampleDir, "--format", "json", "pr-triage"})
+	})
+	if err != nil {
+		t.Fatalf("render json failed: %v", err)
+	}
+	var payload renderedPayload
+	if err := json.Unmarshal([]byte(jsonOut), &payload); err != nil {
+		t.Fatalf("unmarshal render json: %v", err)
+	}
+	if payload.Provider != "claude-action" || payload.Model != "claude-sonnet-4-6" || !payload.Enabled {
+		t.Errorf("unexpected render payload: %+v", payload)
+	}
+
+	allDir := filepath.Join(t.TempDir(), "rendered")
+	if _, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", exampleDir, "--all", "--out-dir", allDir})
+	}); err != nil {
+		t.Fatalf("render --all failed: %v", err)
+	}
+	for _, f := range []string{"issue-pickup.md", "pr-triage.md"} {
+		if _, err := os.Stat(filepath.Join(allDir, f)); err != nil {
+			t.Errorf("expected rendered file %s: %v", f, err)
+		}
+	}
+
+	// Trigger/API commands must succeed cleanly with zero API calls.
+	for _, tc := range []struct {
+		name string
+		fn   func() error
+	}{
+		{"plan", func() error { return runPlan([]string{"--dir", exampleDir}) }},
+		{"apply", func() error { return runApply([]string{"--dir", exampleDir}) }},
+		{"status", func() error { return runStatus([]string{"--dir", exampleDir}) }},
+		{"delete-triggers", func() error { return runDeleteTriggers([]string{"--dir", exampleDir}) }},
+		{"doctor", func() error { return runDoctor([]string{"--dir", exampleDir}) }},
+	} {
+		if _, err := captureStdout(t, tc.fn); err != nil {
+			t.Errorf("%s failed on claude-code example: %v", tc.name, err)
+		}
+	}
+
+	// exec must reject Claude-only automation with a helpful render hint.
+	if _, err := captureStdout(t, func() error {
+		return runExec([]string{"--dir", exampleDir, "issue-pickup"})
+	}); err == nil || !strings.Contains(err.Error(), "agent-factory render") {
+		t.Fatalf("expected render hint for claude exec, got: %v", err)
+	}
+}
+
+// TestIntegrationMultiAccountProviderIsolation verifies two named gemini-triggers
+// providers pointing to completely separate mock API servers and API keys.
+func TestIntegrationMultiAccountProviderIsolation(t *testing.T) {
+	mockUS := newMockGeminiServer("key-us-secret")
+	srvUS := httptest.NewServer(mockUS)
+	defer srvUS.Close()
+
+	mockEU := newMockGeminiServer("key-eu-secret")
+	srvEU := httptest.NewServer(mockEU)
+	defer srvEU.Close()
+
+	t.Setenv("GEMINI_US_KEY", "key-us-secret")
+	t.Setenv("GEMINI_EU_KEY", "key-eu-secret")
+
+	dir := t.TempDir()
+	write := func(rel, content string) {
+		p := filepath.Join(dir, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("factory.yaml", fmt.Sprintf(`
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: multi }
+providers:
+  triggers-us:
+    type: gemini-triggers
+    agent: antigravity-us
+    api_key_env: GEMINI_US_KEY
+    base_url: %s/v1beta
+  triggers-eu:
+    type: gemini-triggers
+    agent: antigravity-eu
+    api_key_env: GEMINI_EU_KEY
+    base_url: %s/v1beta
+defaults:
+  time_zone: UTC
+  model: gemini-3.8-flash
+  max_total_tokens: 100000
+  execution_timeout_seconds: 600
+  max_consecutive_failures: 3
+  environment: default
+`, srvUS.URL, srvEU.URL))
+	write("environments/default.yaml", "apiVersion: agent-factory/v1\nkind: Environment\nmetadata: { name: default }\nsandbox: { type: remote }\n")
+	write("automations/fanout.yaml", `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata: { name: fanout }
+providers: [triggers-us, triggers-eu]
+schedule: "0 2 * * *"
+prompt: { inline: "Fanout task" }
+`)
+
+	if _, err := captureStdout(t, func() error {
+		return runApply([]string{"--dir", dir})
+	}); err != nil {
+		t.Fatalf("multi-account apply failed: %v", err)
+	}
+
+	mockUS.mu.Lock()
+	usCount := len(mockUS.triggers)
+	mockUS.mu.Unlock()
+	mockEU.mu.Lock()
+	euCount := len(mockEU.triggers)
+	mockEU.mu.Unlock()
+	if usCount != 1 || euCount != 1 {
+		t.Fatalf("expected 1 trigger per account, got US=%d EU=%d", usCount, euCount)
+	}
+
+	// Delete only triggers-us; triggers-eu must remain untouched.
+	if _, err := captureStdout(t, func() error {
+		return runDeleteTriggers([]string{"--dir", dir, "--provider", "triggers-us"})
+	}); err != nil {
+		t.Fatalf("delete-triggers --provider triggers-us failed: %v", err)
+	}
+	mockUS.mu.Lock()
+	usAfter := len(mockUS.triggers)
+	mockUS.mu.Unlock()
+	mockEU.mu.Lock()
+	euAfter := len(mockEU.triggers)
+	mockEU.mu.Unlock()
+	if usAfter != 0 || euAfter != 1 {
+		t.Fatalf("expected US=0 EU=1 after scoped delete, got US=%d EU=%d", usAfter, euAfter)
+	}
+}
+
+// TestIntegrationCheckPRGitWorktreeAndTamperResistance runs runCheckPR inside a
+// real temporary git repository to verify base-ref worktree loading and tamper resistance.
+func TestIntegrationCheckPRGitWorktreeAndTamperResistance(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available in PATH")
+	}
+
+	repo := t.TempDir()
+	// On Windows, git marks files under .git/objects as read-only, which causes
+	// t.TempDir()'s os.RemoveAll cleanup to fail with Access Denied unless made writable.
+	t.Cleanup(func() {
+		_ = filepath.Walk(repo, func(path string, info os.FileInfo, err error) error {
+			if err == nil && info != nil {
+				_ = os.Chmod(path, 0o700)
+			}
+			return nil
+		})
+	})
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.local",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s failed: %v\n%s", strings.Join(args, " "), err, string(out))
+		}
+	}
+	write := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runGit("init", "-b", "main")
+	write(".agent-factory/factory.yaml", `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: checkdemo
+  default_branch: main
+providers:
+  cs:
+    type: claude-code-schedule
+guardrails:
+  branch_root: af/
+  frozen_paths:
+    - .agent-factory/**
+    - .github/workflows/**
+`)
+	write(".agent-factory/automations/pickup.yaml", `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: pickup
+schedule: "0 2 * * *"
+prompt:
+  inline: "Fix one bug."
+objective:
+  goal: Fix a bug
+  done_when:
+    - Regression test added
+verify:
+  - name: test
+    run: "true"
+output:
+  artifacts: [issue_url]
+`)
+	write("src/app.txt", "v1\n")
+	runGit("add", "-A")
+	runGit("commit", "-m", "initial base")
+
+	// Extract the exact rendered example result block from base config.
+	loaded, err := config.Load(filepath.Join(repo, ".agent-factory"), config.LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load base: %v", err)
+	}
+	prompt := loaded.Automations[0].RenderedPrompt
+	idx := strings.Index(prompt, config.ResultBlockMarker)
+	end := strings.Index(prompt[idx:], "-->")
+	resultBlock := prompt[idx : idx+end+3]
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(repo); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	// 1. Legitimate agent PR passes check-pr cleanly.
+	runGit("checkout", "-b", "af/pickup/issue-7")
+	write("src/app.txt", "v2 fixed\n")
+	runGit("add", "src/app.txt")
+	runGit("commit", "-m", "fix issue 7")
+
+	bodyPath := filepath.Join(t.TempDir(), "pr-good.md")
+	if err := os.WriteFile(bodyPath, []byte("Fixes #7.\n\n"+resultBlock+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	goodOut, err := captureStdout(t, func() error {
+		return runCheckPR([]string{"--base", "main", "--head", "HEAD", "--branch", "af/pickup/issue-7", "--body-file", bodyPath, "--no-verify", "--markdown"})
+	})
+	if err != nil {
+		t.Fatalf("expected legitimate PR to pass check-pr, got err=%v\n%s", err, goodOut)
+	}
+	if !strings.Contains(goodOut, "All checks passed") {
+		t.Errorf("unexpected check-pr markdown:\n%s", goodOut)
+	}
+
+	// 2. Adversarial PR tries to weaken guardrails in .agent-factory/factory.yaml -> MUST FAIL!
+	runGit("checkout", "main")
+	runGit("checkout", "-b", "af/pickup/tamper")
+	write(".agent-factory/factory.yaml", `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: checkdemo
+providers:
+  cs:
+    type: claude-code-schedule
+guardrails:
+  frozen_paths: []
+`)
+	runGit("add", ".agent-factory/factory.yaml")
+	runGit("commit", "-m", "try to disable frozen_paths")
+
+	badOut, err := captureStdout(t, func() error {
+		return runCheckPR([]string{"--base", "main", "--head", "HEAD", "--branch", "af/pickup/tamper", "--body-file", bodyPath, "--no-verify"})
+	})
+	var exitErr *exitCodeError
+	if !errors.As(err, &exitErr) || exitErr.code != 1 {
+		t.Fatalf("expected adversarial PR to fail with exit code 1, got err=%v\n%s", err, badOut)
+	}
+	if !strings.Contains(badOut, "modifies frozen paths") {
+		t.Errorf("expected frozen paths failure message:\n%s", badOut)
+	}
+}

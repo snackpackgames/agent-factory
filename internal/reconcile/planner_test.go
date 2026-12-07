@@ -2,6 +2,7 @@ package reconcile
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
 
@@ -289,4 +290,74 @@ func TestComputePlanMultiProviderSkipsInteractionsAndProtectsSiblingOrphans(t *t
 	if !strings.Contains(txt, "provider: triggers-fast") || !strings.Contains(txt, "non-trigger providers") {
 		t.Errorf("unexpected plan text:\n%s", txt)
 	}
+	md := FormatPlanMarkdown(filtered)
+	if !strings.Contains(md, "provider `triggers-fast`") || !strings.Contains(md, "non-trigger providers") {
+		t.Errorf("unexpected plan markdown:\n%s", md)
+	}
+}
+
+func TestDiffTriggersDetectsEveryFieldAndApplyPropagatesErrors(t *testing.T) {
+	base := BuildDesiredTrigger(sampleFactory().Automations[1])
+	base.Status = "active"
+
+	mutations := []struct {
+		name   string
+		mutate func(*gemini.Trigger)
+		want   string
+	}{
+		{"schedule", func(tr *gemini.Trigger) { tr.Schedule = "0 9 * * *" }, "schedule:"},
+		{"time_zone", func(tr *gemini.Trigger) { tr.TimeZone = "UTC" }, "time_zone:"},
+		{"status", func(tr *gemini.Trigger) { tr.Status = "paused" }, "status:"},
+		{"max_consecutive_failures", func(tr *gemini.Trigger) { tr.MaxConsecutiveFailures = 9 }, "max_consecutive_failures:"},
+		{"execution_timeout_seconds", func(tr *gemini.Trigger) { tr.ExecutionTimeoutSeconds = 300 }, "execution_timeout_seconds:"},
+		{"agent", func(tr *gemini.Trigger) { tr.Interaction.Agent = "old-agent" }, "agent:"},
+		{"agent_config", func(tr *gemini.Trigger) { tr.Interaction.AgentConfig.Model = "old-model" }, "agent_config:"},
+		{"prompt", func(tr *gemini.Trigger) { tr.Interaction.Input = gemini.InputParts{{Type: "text", Text: "old"}} }, "prompt:"},
+		{"environment", func(tr *gemini.Trigger) { tr.Interaction.Environment.Env = gemini.EnvMap{"A": "1"} }, "environment:"},
+	}
+	for _, tc := range mutations {
+		t.Run(tc.name, func(t *testing.T) {
+			live := base
+			live.Interaction = base.Interaction
+			tc.mutate(&live)
+			changes := diffTriggers(base, live)
+			if len(changes) != 1 || !strings.Contains(changes[0], tc.want) {
+				t.Fatalf("diffTriggers(%s) = %v, want substring %q", tc.name, changes, tc.want)
+			}
+		})
+	}
+
+	// Verify Apply propagates API failures cleanly.
+	errBoom := errors.New("boom")
+	failingCreate := &errAPI{createErr: errBoom}
+	planCreate := Plan{Actions: []PlanAction{{Type: ActionCreate, DisplayName: "f/a", Desired: &base}}}
+	if _, err := Apply(context.Background(), failingCreate, planCreate); !errors.Is(err, errBoom) {
+		t.Errorf("expected create error, got: %v", err)
+	}
+	failingDel := &errAPI{deleteErr: errBoom}
+	planDel := Plan{Actions: []PlanAction{{Type: ActionDelete, DisplayName: "f/a", TriggerID: "t1"}}}
+	if _, err := Apply(context.Background(), failingDel, planDel); !errors.Is(err, errBoom) {
+		t.Errorf("expected delete error, got: %v", err)
+	}
+	failingUpd := &errAPI{updateErr: errBoom}
+	planPatch := Plan{Actions: []PlanAction{{Type: ActionUpdate, DisplayName: "f/a", TriggerID: "t1", Desired: &base, Changes: []string{"status: paused -> active"}}}}
+	if _, err := Apply(context.Background(), failingUpd, planPatch); !errors.Is(err, errBoom) {
+		t.Errorf("expected status patch error, got: %v", err)
+	}
+}
+
+type errAPI struct {
+	createErr error
+	updateErr error
+	deleteErr error
+}
+
+func (e *errAPI) CreateTrigger(_ context.Context, t gemini.Trigger) (gemini.Trigger, error) {
+	return t, e.createErr
+}
+func (e *errAPI) UpdateTrigger(_ context.Context, id string, _ map[string]any) (gemini.Trigger, error) {
+	return gemini.Trigger{ID: id}, e.updateErr
+}
+func (e *errAPI) DeleteTrigger(_ context.Context, _ string) error {
+	return e.deleteErr
 }

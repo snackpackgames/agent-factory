@@ -445,3 +445,37 @@ verify:
 		t.Fatalf("unpinned claude-schedule should not warn on model: %s", FormatText(rep))
 	}
 }
+
+func TestRunVerifyTimeoutErrorAndFormattingEdges(t *testing.T) {
+	lf := loadFixture(t)
+	rep := Evaluate(Input{Loaded: lf, Branch: "feature/wrong-prefix", Body: body(t, goodResult(lf)), ChangedFiles: []string{"src/a.go"}})
+	if got := levels(rep)["branch"]; got != Warn {
+		t.Fatalf("expected branch prefix warning, got: %s", FormatText(rep))
+	}
+
+	// Simulate command timeout and tail truncation (>40 lines).
+	var longOut strings.Builder
+	for i := 1; i <= 50; i++ {
+		fmt.Fprintf(&longOut, "line-%02d | pipe\n", i)
+	}
+	timeoutRunner := func(ctx context.Context, _, cmd string) (string, int, error) {
+		if cmd == "go test ./..." {
+			return longOut.String(), 1, nil
+		}
+		<-ctx.Done()
+		return "", -1, ctx.Err()
+	}
+	RunVerify(context.Background(), &rep, lf.HiddenVerify, t.TempDir(), 20*time.Millisecond, timeoutRunner)
+
+	md := FormatMarkdown(rep)
+	if !strings.Contains(md, "timed out after") {
+		t.Errorf("expected timeout message in markdown:\n%s", md)
+	}
+	if strings.Contains(md, "line-01") || !strings.Contains(md, "line-50") {
+		t.Errorf("expected tail(40) to drop line-01 and keep line-50:\n%s", md)
+	}
+	txt := FormatText(rep)
+	if !strings.Contains(txt, "Result: FAILED") {
+		t.Errorf("expected FAILED text report:\n%s", txt)
+	}
+}
