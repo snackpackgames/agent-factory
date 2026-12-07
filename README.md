@@ -22,11 +22,11 @@ Think of it as a lightweight, stateless "Terraform for agents": declare your sch
 
 ```text
 .agent-factory/
-├── factory.yaml                 # Factory name, provider, defaults, template registries, credential refs
+├── factory.yaml                 # Factory name, named providers, defaults, template registries, credential refs
 ├── environments/
 │   └── default.yaml             # Remote Linux sandbox sources, env vars, egress allowlist
 └── automations/
-    └── nightly-triage.yaml      # Cron schedule, enabled flag, model/token budget, prompt
+    └── nightly-triage.yaml      # Cron schedule, provider(s), enabled flag, model/token budget, prompt
 ```
 
 JSON Schemas for editor autocomplete live in [`schemas/`](schemas/):
@@ -92,6 +92,38 @@ Override a remote template registry with a local directory while developing temp
 ```bash
 agent-factory validate --dir .agent-factory --template-dir home=../home/templates/antigravity-triggers
 ```
+
+---
+
+## Multiple Named Providers
+
+`factory.yaml` supports multiple named providers under `providers:` (keyed by name), and each automation can bind to a single `provider:` or fan out across `providers: [...]` (inheriting `defaults.provider` or `defaults.providers` when omitted). The legacy singular `provider:` block remains supported in `agent-factory/v1` as an implicit `default` provider.
+
+```yaml
+# factory.yaml
+providers:
+  triggers:
+    type: gemini-triggers
+    agent: antigravity-preview-09-2026
+    model: gemini-3.5-flash-lite        # optional per-provider default model
+  interactions:
+    type: gemini-interactions
+    agent: antigravity-preview-09-2026
+    api_key_env: GEMINI_API_KEY         # optional env var override (default: GEMINI_API_KEY)
+    # base_url: https://...             # optional API base URL override
+
+defaults:
+  provider: triggers                    # or providers: [triggers, interactions]
+```
+
+Bind individual automations to one or more providers:
+
+```yaml
+# automations/backlog-fixit.yaml
+providers: [triggers, interactions]     # or provider: interactions
+```
+
+CLI commands route automatically to each automation's bound provider(s) (`plan`, `apply`, `run`, `status`, and `delete-triggers` operate on `gemini-triggers` providers; `exec` operates on `gemini-interactions` bindings), and accept `--provider <name>` to filter or target a specific provider.
 
 ---
 
@@ -190,13 +222,14 @@ A prompt hash or model that differs from the base config is a warning, since the
 
 | Command | Description |
 | :--- | :--- |
-| `agent-factory validate` | Offline YAML schema validation, budget-cap check, and template rendering (`--json` dumps compiled payloads, `--strict` fails on warnings) |
+| `agent-factory validate` | Offline YAML schema validation, budget-cap check, and template rendering (`--json`, `--strict`, `--provider`) |
 | `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify` (`--base`, `--branch`, `--body-file`, `--markdown`, `--no-verify`) |
-| `agent-factory plan` | Diffs `.agent-factory/` against live Gemini Triggers and verifies declared credentials exist (`--markdown`, `--detailed-exitcode`, `--prune`) |
-| `agent-factory apply` | Reconciles live triggers (`POST` / `PATCH`, pauses `enabled: false`, optionally `--prune` orphans) |
-| `agent-factory run <name>` | Fires a live trigger immediately (`POST /v1beta/triggers/{id}/executions`) |
-| `agent-factory status` | Displays live trigger states, next run timestamps, failure counts, and latest execution |
-| `agent-factory credentials <list\|create\|rotate\|delete>` | Manages server-side write-only credentials used by the sandbox egress proxy |
+| `agent-factory plan` | Diffs `.agent-factory/` against live Gemini Triggers and verifies declared credentials exist (`--markdown`, `--detailed-exitcode`, `--prune`, `--provider`) |
+| `agent-factory apply` | Reconciles live triggers (`POST` / `PATCH`, pauses `enabled: false`, optionally `--prune` orphans, `--provider`) |
+| `agent-factory run <name>` | Fires a live trigger immediately (`POST /v1beta/triggers/{id}/executions`, `--provider`) |
+| `agent-factory exec <name>` | Executes an automation directly via Gemini Interactions API (`--provider`, `--respect-enabled`, `--environment-id`) |
+| `agent-factory status` | Displays live trigger states, next run timestamps, failure counts, and latest execution (`--provider`) |
+| `agent-factory credentials <list\|create\|rotate\|delete>` | Manages server-side write-only credentials used by the sandbox egress proxy (`--dir`, `--provider`) |
 
 ---
 

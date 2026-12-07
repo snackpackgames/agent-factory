@@ -295,7 +295,11 @@ func lintFactory(lf *LoadedFactory, maxDaily int64) error {
 		if !a.Enabled {
 			continue
 		}
-		total += int64(a.RunsPerDay) * a.MaxTotalTokens
+		bindingCount := len(a.Providers)
+		if bindingCount == 0 {
+			bindingCount = 1
+		}
+		total += int64(a.RunsPerDay) * a.MaxTotalTokens * int64(bindingCount)
 		if a.Environment.Sandbox.Persist {
 			persistUsers[a.EnvironmentName] = append(persistUsers[a.EnvironmentName], a.Name)
 		}

@@ -13,6 +13,10 @@ inputs:
     description: "Path to .agent-factory directory"
     required: false
     default: ".agent-factory"
+  provider:
+    description: "Optional named provider from factory.yaml to target (leave empty to route automatically)"
+    required: false
+    default: ""
   automation:
     description: "Automation name (for run/exec), environment name (for env-warm), or Interaction ID (for inspect)"
     required: false
@@ -111,6 +115,7 @@ runs:
         GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
         INPUT_COMMAND: ${{ inputs.command }}
         INPUT_DIR: ${{ inputs.dir }}
+        INPUT_PROVIDER: ${{ inputs.provider }}
         INPUT_AUTOMATION: ${{ inputs.automation }}
         INPUT_ENVIRONMENT: ${{ inputs.environment }}
         INPUT_ENVIRONMENT_ID: ${{ inputs.environment_id }}
@@ -135,6 +140,10 @@ runs:
         if [ "${INPUT_RESPECT_ENABLED}" = "true" ]; then
           RESPECT_FLAG="--respect-enabled"
         fi
+        PROVIDER_ARGS=()
+        if [ -n "${INPUT_PROVIDER}" ]; then
+          PROVIDER_ARGS=(--provider "${INPUT_PROVIDER}")
+        fi
 
         CACHED_ENV_ID=""
         if [ -s "${ENV_CACHE_FILE}" ]; then
@@ -149,11 +158,14 @@ runs:
         RC=0
         case "${INPUT_COMMAND}" in
           validate)
-            STRICT_FLAG=""
+            VAL_ARGS=(validate --dir "${INPUT_DIR}")
             if [ "${INPUT_STRICT}" = "true" ]; then
-              STRICT_FLAG="--strict"
+              VAL_ARGS+=(--strict)
             fi
-            "$BIN" validate --dir "${INPUT_DIR}" ${STRICT_FLAG} || RC=$?
+            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
+              VAL_ARGS+=("${PROVIDER_ARGS[@]}")
+            fi
+            "$BIN" "${VAL_ARGS[@]}" || RC=$?
             ;;
           check-pr)
             if [ -z "${GITHUB_HEAD_REF:-}" ]; then
@@ -191,7 +203,14 @@ runs:
             fi
             ;;
           plan)
-            PLAN_MD="$("$BIN" plan --dir "${INPUT_DIR}" --markdown ${PRUNE_FLAG})" || RC=$?
+            PLAN_ARGS=(plan --dir "${INPUT_DIR}" --markdown)
+            if [ -n "${PRUNE_FLAG}" ]; then
+              PLAN_ARGS+=("${PRUNE_FLAG}")
+            fi
+            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
+              PLAN_ARGS+=("${PROVIDER_ARGS[@]}")
+            fi
+            PLAN_MD="$("$BIN" "${PLAN_ARGS[@]}")" || RC=$?
             if [ "${RC}" -eq 0 ]; then
               echo "$PLAN_MD"
               {
@@ -202,14 +221,26 @@ runs:
             fi
             ;;
           apply)
-            "$BIN" apply --dir "${INPUT_DIR}" ${PRUNE_FLAG} || RC=$?
+            APPLY_ARGS=(apply --dir "${INPUT_DIR}")
+            if [ -n "${PRUNE_FLAG}" ]; then
+              APPLY_ARGS+=("${PRUNE_FLAG}")
+            fi
+            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
+              APPLY_ARGS+=("${PROVIDER_ARGS[@]}")
+            fi
+            "$BIN" "${APPLY_ARGS[@]}" || RC=$?
             ;;
           run)
             if [ -z "${INPUT_AUTOMATION}" ]; then
               echo "Error: inputs.automation is required when command=run" >&2
               exit 2
             fi
-            "$BIN" run --dir "${INPUT_DIR}" "${INPUT_AUTOMATION}" || RC=$?
+            RUN_ARGS=(run --dir "${INPUT_DIR}")
+            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
+              RUN_ARGS+=("${PROVIDER_ARGS[@]}")
+            fi
+            RUN_ARGS+=("${INPUT_AUTOMATION}")
+            "$BIN" "${RUN_ARGS[@]}" || RC=$?
             ;;
           exec)
             if [ -z "${INPUT_AUTOMATION}" ]; then
@@ -217,6 +248,9 @@ runs:
               exit 2
             fi
             EXEC_ARGS=(exec --dir "${INPUT_DIR}" --write-environment-id "${ENV_NEW_FILE}")
+            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
+              EXEC_ARGS+=("${PROVIDER_ARGS[@]}")
+            fi
             if [ -n "${RESPECT_FLAG}" ]; then
               EXEC_ARGS+=("${RESPECT_FLAG}")
             fi
@@ -233,23 +267,45 @@ runs:
             if [ -n "${INPUT_AUTOMATION}" ]; then
               ENV_TARGET="${INPUT_AUTOMATION}"
             fi
-            "$BIN" env warm --dir "${INPUT_DIR}" --write-environment-id "${ENV_NEW_FILE}" "${ENV_TARGET}" || RC=$?
+            ENV_ARGS=(env warm --dir "${INPUT_DIR}" --write-environment-id "${ENV_NEW_FILE}")
+            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
+              ENV_ARGS+=("${PROVIDER_ARGS[@]}")
+            fi
+            ENV_ARGS+=("${ENV_TARGET}")
+            "$BIN" "${ENV_ARGS[@]}" || RC=$?
             ;;
           status)
-            "$BIN" status --dir "${INPUT_DIR}" || RC=$?
+            STATUS_ARGS=(status --dir "${INPUT_DIR}")
+            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
+              STATUS_ARGS+=("${PROVIDER_ARGS[@]}")
+            fi
+            "$BIN" "${STATUS_ARGS[@]}" || RC=$?
             ;;
           doctor)
-            "$BIN" doctor --dir "${INPUT_DIR}" || RC=$?
+            DOC_ARGS=(doctor --dir "${INPUT_DIR}")
+            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
+              DOC_ARGS+=("${PROVIDER_ARGS[@]}")
+            fi
+            "$BIN" "${DOC_ARGS[@]}" || RC=$?
             ;;
           delete-triggers)
-            "$BIN" delete-triggers --dir "${INPUT_DIR}" || RC=$?
+            DEL_ARGS=(delete-triggers --dir "${INPUT_DIR}")
+            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
+              DEL_ARGS+=("${PROVIDER_ARGS[@]}")
+            fi
+            "$BIN" "${DEL_ARGS[@]}" || RC=$?
             ;;
           inspect)
             if [ -z "${INPUT_AUTOMATION}" ]; then
               echo "Error: inputs.automation (interaction ID) is required when command=inspect" >&2
               exit 2
             fi
-            "$BIN" inspect "${INPUT_AUTOMATION}" || RC=$?
+            INSPECT_ARGS=(inspect --dir "${INPUT_DIR}")
+            if [ "${#PROVIDER_ARGS[@]}" -gt 0 ]; then
+              INSPECT_ARGS+=("${PROVIDER_ARGS[@]}")
+            fi
+            INSPECT_ARGS+=("${INPUT_AUTOMATION}")
+            "$BIN" "${INSPECT_ARGS[@]}" || RC=$?
             ;;
           *)
             echo "Unknown command: ${INPUT_COMMAND}" >&2

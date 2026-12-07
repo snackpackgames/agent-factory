@@ -312,3 +312,89 @@ func TestBranchRootDisabledUsesResultBlockOnly(t *testing.T) {
 		t.Fatalf("frozen paths should still fail: %s", FormatText(rep))
 	}
 }
+
+func TestMultiProviderModelProvenance(t *testing.T) {
+	dir := t.TempDir()
+	mustWrite(t, filepath.Join(dir, "factory.yaml"), `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: game
+providers:
+  fast:
+    type: gemini-triggers
+    agent: antigravity-preview-09-2026
+    model: gemini-3.5-flash-lite
+  deep:
+    type: gemini-interactions
+    agent: antigravity-preview-09-2026
+    model: gemini-4-hydrogen
+defaults:
+  time_zone: UTC
+  model: gemini-3.8-flash
+  max_total_tokens: 100000
+  execution_timeout_seconds: 600
+  max_consecutive_failures: 3
+  environment: default
+`)
+	mustWrite(t, filepath.Join(dir, "environments/default.yaml"), `
+apiVersion: agent-factory/v1
+kind: Environment
+metadata:
+  name: default
+sandbox:
+  type: remote
+`)
+	mustWrite(t, filepath.Join(dir, "automations/fixit.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: fixit
+providers: [fast, deep]
+schedule: "0 3 * * *"
+prompt:
+  inline: "Fix one issue."
+objective:
+  goal: Fix it.
+  done_when: ["Regression test added"]
+verify:
+  - name: test
+    run: go test ./...
+`)
+	lf, err := config.Load(dir, config.LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	a := automation(lf, "fixit")
+
+	// Either bound provider's model should pass without provenance warning.
+	for _, m := range []string{"gemini-3.5-flash-lite", "gemini-4-hydrogen"} {
+		r := RunResult{
+			Automation:   "game/fixit",
+			PromptSHA256: a.SourcePromptSHA256,
+			Model:        m,
+			DoneWhen:     []Criterion{{Criterion: "Regression test added", Met: true, Evidence: "ok"}},
+			Verify:       []VerifyOutcome{{Name: "test", ExitCode: 0}},
+		}
+		rep := Evaluate(Input{Loaded: lf, Branch: "af/fixit/x", Body: body(t, r), ChangedFiles: []string{"src/a.go"}})
+		if rep.Failed() {
+			t.Fatalf("model %q unexpectedly failed: %s", m, FormatText(rep))
+		}
+		if got := levels(rep)["provenance"]; got == Warn {
+			t.Fatalf("model %q should not trigger provenance warn: %s", m, FormatText(rep))
+		}
+	}
+
+	// An undeclared model still warns.
+	r := RunResult{
+		Automation:   "game/fixit",
+		PromptSHA256: a.SourcePromptSHA256,
+		Model:        "unknown-model",
+		DoneWhen:     []Criterion{{Criterion: "Regression test added", Met: true, Evidence: "ok"}},
+		Verify:       []VerifyOutcome{{Name: "test", ExitCode: 0}},
+	}
+	rep := Evaluate(Input{Loaded: lf, Branch: "af/fixit/x", Body: body(t, r), ChangedFiles: []string{"src/a.go"}})
+	if got := levels(rep)["provenance"]; got != Warn {
+		t.Fatalf("undeclared model provenance = %q, want warn", got)
+	}
+}

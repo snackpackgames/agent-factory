@@ -392,3 +392,318 @@ prompt:
 	}
 }
 
+func TestLoadMultipleNamedProvidersAndFanOut(t *testing.T) {
+	dir := t.TempDir()
+	writeFile(t, filepath.Join(dir, "factory.yaml"), `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: studio
+  repo: owner/studio
+  default_branch: main
+providers:
+  triggers-fast:
+    type: gemini-triggers
+    agent: antigravity-fast
+    model: gemini-3.5-flash-lite
+  triggers-deep:
+    type: gemini-triggers
+    agent: antigravity-deep
+    model: gemini-4-hydrogen
+    api_key_env: GEMINI_DEEP_API_KEY
+    base_url: https://deep.example.invalid/v1beta
+  interactions:
+    type: gemini-interactions
+    agent: antigravity-exec
+defaults:
+  provider: triggers-fast
+  time_zone: UTC
+  model: gemini-3.8-flash
+  max_total_tokens: 100000
+  execution_timeout_seconds: 600
+  max_consecutive_failures: 3
+  environment: default
+`)
+	writeFile(t, filepath.Join(dir, "environments/default.yaml"), `
+apiVersion: agent-factory/v1
+kind: Environment
+metadata:
+  name: default
+sandbox:
+  type: remote
+`)
+	// Inherits defaults.provider (triggers-fast) and provider-level model default (gemini-3.5-flash-lite).
+	writeFile(t, filepath.Join(dir, "automations/defaulted.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: defaulted
+schedule: "0 1 * * *"
+prompt:
+  inline: "Triage issues"
+`)
+	// Targets interactions only, so 1800s timeout is permitted even though triggers providers exist.
+	writeFile(t, filepath.Join(dir, "automations/long-exec.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: long-exec
+provider: interactions
+schedule: "0 2 * * *"
+runtime:
+  execution_timeout_seconds: 1800
+prompt:
+  inline: "Long job"
+`)
+	// Fans out to two trigger providers with distinct provider-level models + contract.
+	writeFile(t, filepath.Join(dir, "automations/fanout.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: fanout
+providers: [triggers-fast, triggers-deep]
+schedule: "0 3 * * *"
+prompt:
+  inline: "Fix bug"
+objective:
+  goal: Fix bug
+  done_when:
+    - Fixed
+verify:
+  - name: test
+    run: go test ./...
+`)
+	// Fans out to one triggers provider and one interactions provider -> no @provider suffix needed on trigger DisplayName.
+	writeFile(t, filepath.Join(dir, "automations/hybrid.yaml"), `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: hybrid
+providers: [triggers-fast, interactions]
+schedule: "0 4 * * *"
+runtime:
+  model: gemini-3.8-flash
+prompt:
+  inline: "Hybrid job"
+`)
+
+	loaded, err := Load(dir, LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load failed: %v", err)
+	}
+	if len(loaded.Providers) != 3 {
+		t.Fatalf("expected 3 providers, got %d", len(loaded.Providers))
+	}
+
+	byName := map[string]ResolvedAutomation{}
+	for _, a := range loaded.Automations {
+		byName[a.Name] = a
+	}
+
+	def := byName["defaulted"]
+	if def.ProviderName != "triggers-fast" || def.Model != "gemini-3.5-flash-lite" || def.Agent != "antigravity-fast" {
+		t.Errorf("defaulted resolved unexpectedly: provider=%q model=%q agent=%q", def.ProviderName, def.Model, def.Agent)
+	}
+	if def.Providers[0].DisplayName != "studio/defaulted" {
+		t.Errorf("defaulted DisplayName = %q, want studio/defaulted", def.Providers[0].DisplayName)
+	}
+
+	longExec := byName["long-exec"]
+	if longExec.ProviderName != "interactions" || longExec.ExecutionTimeoutSeconds != 1800 || longExec.Model != "gemini-3.8-flash" {
+		t.Errorf("long-exec resolved unexpectedly: %+v", longExec)
+	}
+
+	fanout := byName["fanout"]
+	if len(fanout.Providers) != 2 {
+		t.Fatalf("fanout bindings = %d, want 2", len(fanout.Providers))
+	}
+	if fanout.Providers[0].DisplayName != "studio/fanout@triggers-fast" || fanout.Providers[0].Model != "gemini-3.5-flash-lite" {
+		t.Errorf("fanout[0] = %+v", fanout.Providers[0])
+	}
+	if fanout.Providers[1].DisplayName != "studio/fanout@triggers-deep" || fanout.Providers[1].Model != "gemini-4-hydrogen" {
+		t.Errorf("fanout[1] = %+v", fanout.Providers[1])
+	}
+	if !strings.Contains(fanout.Providers[0].RenderedPrompt, `"model": "gemini-3.5-flash-lite"`) {
+		t.Errorf("fanout[0] contract missing provider model")
+	}
+	if !strings.Contains(fanout.Providers[1].RenderedPrompt, `"model": "gemini-4-hydrogen"`) {
+		t.Errorf("fanout[1] contract missing provider model")
+	}
+
+	hybrid := byName["hybrid"]
+	if len(hybrid.Providers) != 2 {
+		t.Fatalf("hybrid bindings = %d, want 2", len(hybrid.Providers))
+	}
+	// Only 1 trigger-type provider on hybrid, so trigger DisplayName keeps studio/hybrid.
+	if hybrid.Providers[0].DisplayName != "studio/hybrid" {
+		t.Errorf("hybrid[0].DisplayName = %q, want studio/hybrid", hybrid.Providers[0].DisplayName)
+	}
+	// Explicit runtime.model overrides provider-level default model.
+	if hybrid.Providers[0].Model != "gemini-3.8-flash" || hybrid.Providers[1].Model != "gemini-3.8-flash" {
+		t.Errorf("hybrid runtime.model override failed: %+v", hybrid.Providers)
+	}
+
+	// Worst-case daily spend: defaulted(1) + long-exec(1) + fanout(2) + hybrid(2) = 6 bindings * 100k = 600k.
+	if loaded.WorstCaseDailyTokens != 600000 {
+		t.Errorf("WorstCaseDailyTokens = %d, want 600000", loaded.WorstCaseDailyTokens)
+	}
+}
+
+func TestLoadMultiProviderValidationErrors(t *testing.T) {
+	baseEnv := `
+apiVersion: agent-factory/v1
+kind: Environment
+metadata:
+  name: default
+sandbox:
+  type: remote
+`
+	baseAuto := `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: job
+schedule: "0 2 * * *"
+prompt:
+  inline: "Run"
+`
+	cases := []struct {
+		name        string
+		factoryYAML string
+		autoYAML    string
+		wantErr     string
+	}{
+		{
+			name: "both provider and providers",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+provider: { type: gemini-triggers, agent: a }
+providers:
+  p1: { type: gemini-triggers, agent: a }
+defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_seconds: 60, max_consecutive_failures: 1, environment: default }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "cannot specify both provider and providers",
+		},
+		{
+			name: "neither provider nor providers",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_seconds: 60, max_consecutive_failures: 1, environment: default }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "provider or providers is required",
+		},
+		{
+			name: "unknown defaults.provider",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  p1: { type: gemini-triggers, agent: a }
+defaults: { provider: missing, time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_seconds: 60, max_consecutive_failures: 1, environment: default }
+`,
+			autoYAML: baseAuto,
+			wantErr:  `defaults.provider "missing" not found`,
+		},
+		{
+			name: "multiple providers without default and automation omits provider",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  p1: { type: gemini-triggers, agent: a }
+  p2: { type: gemini-interactions, agent: a }
+defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_seconds: 60, max_consecutive_failures: 1, environment: default }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "provider is required",
+		},
+		{
+			name: "automation sets both provider and providers",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  p1: { type: gemini-triggers, agent: a }
+defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_seconds: 60, max_consecutive_failures: 1, environment: default }
+`,
+			autoYAML: baseAuto + "provider: p1\nproviders: [p1]\n",
+			wantErr:  "cannot specify both provider and providers",
+		},
+		{
+			name: "automation duplicate in providers",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  p1: { type: gemini-triggers, agent: a }
+defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_seconds: 60, max_consecutive_failures: 1, environment: default }
+`,
+			autoYAML: baseAuto + "providers: [p1, p1]\n",
+			wantErr:  `duplicate provider "p1"`,
+		},
+		{
+			name: "timeout exceeds triggers cap on hybrid fanout",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  trig: { type: gemini-triggers, agent: a }
+  inter: { type: gemini-interactions, agent: a }
+defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_seconds: 1200, max_consecutive_failures: 1, environment: default }
+`,
+			autoYAML: baseAuto + "providers: [trig, inter]\n",
+			wantErr:  "between 1 and 600",
+		},
+		{
+			name: "invalid api_key_env",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  p1: { type: gemini-triggers, agent: a, api_key_env: "BAD-ENV" }
+defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_seconds: 60, max_consecutive_failures: 1, environment: default }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "api_key_env",
+		},
+		{
+			name: "invalid base_url",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  p1: { type: gemini-triggers, agent: a, base_url: "ftp://bad" }
+defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_seconds: 60, max_consecutive_failures: 1, environment: default }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "base_url",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			writeFile(t, filepath.Join(dir, "factory.yaml"), tc.factoryYAML)
+			writeFile(t, filepath.Join(dir, "environments/default.yaml"), baseEnv)
+			writeFile(t, filepath.Join(dir, "automations/job.yaml"), tc.autoYAML)
+			_, err := Load(dir, LoadOptions{})
+			if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("expected error containing %q, got: %v", tc.wantErr, err)
+			}
+		})
+	}
+}
+

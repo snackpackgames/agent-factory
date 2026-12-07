@@ -3,16 +3,27 @@ package config
 // APIVersion is the supported declarative schema version.
 const APIVersion = "agent-factory/v1"
 
+// Supported provider type identifiers.
+const (
+	ProviderTypeGeminiTriggers     = "gemini-triggers"
+	ProviderTypeGeminiInteractions = "gemini-interactions"
+)
+
+// DefaultProviderName is the implicit provider key used when factory.yaml uses
+// the legacy singular `provider:` field instead of `providers:`.
+const DefaultProviderName = "default"
+
 // Factory represents .agent-factory/factory.yaml.
 type Factory struct {
-	APIVersion  string            `yaml:"apiVersion"`
-	Kind        string            `yaml:"kind"`
-	Metadata    FactoryMetadata   `yaml:"metadata"`
-	Provider    ProviderConfig    `yaml:"provider"`
-	Defaults    DefaultsConfig    `yaml:"defaults"`
-	Templates   map[string]string `yaml:"templates,omitempty"`
-	Credentials []CredentialRef   `yaml:"credentials,omitempty"`
-	Guardrails  GuardrailsConfig  `yaml:"guardrails,omitempty"`
+	APIVersion  string                    `yaml:"apiVersion"`
+	Kind        string                    `yaml:"kind"`
+	Metadata    FactoryMetadata           `yaml:"metadata"`
+	Provider    *ProviderConfig           `yaml:"provider,omitempty"`
+	Providers   map[string]ProviderConfig `yaml:"providers,omitempty"`
+	Defaults    DefaultsConfig            `yaml:"defaults"`
+	Templates   map[string]string         `yaml:"templates,omitempty"`
+	Credentials []CredentialRef           `yaml:"credentials,omitempty"`
+	Guardrails  GuardrailsConfig          `yaml:"guardrails,omitempty"`
 }
 
 // GuardrailsConfig holds factory-wide anchors that agent PRs are checked against.
@@ -45,18 +56,23 @@ type FactoryMetadata struct {
 }
 
 type ProviderConfig struct {
-	Type  string `yaml:"type"`  // "gemini-triggers"
-	Agent string `yaml:"agent"` // e.g. "antigravity-preview-09-2026"
+	Type      string `yaml:"type" json:"type"`                                   // "gemini-triggers" | "gemini-interactions"
+	Agent     string `yaml:"agent,omitempty" json:"agent,omitempty"`             // e.g. "antigravity-preview-09-2026"
+	Model     string `yaml:"model,omitempty" json:"model,omitempty"`             // optional provider-level default model
+	APIKeyEnv string `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"` // optional env var name (default: GEMINI_API_KEY)
+	BaseURL   string `yaml:"base_url,omitempty" json:"base_url,omitempty"`       // optional API base URL override
 }
 
 type DefaultsConfig struct {
-	TimeZone                string `yaml:"time_zone"`
-	Model                   string `yaml:"model"`
-	MaxTotalTokens          int64  `yaml:"max_total_tokens"`
-	MaxCumulativeTokens     int64  `yaml:"max_cumulative_tokens,omitempty"`
-	ExecutionTimeoutSeconds int    `yaml:"execution_timeout_seconds"`
-	MaxConsecutiveFailures  int    `yaml:"max_consecutive_failures"`
-	Environment             string `yaml:"environment"`
+	Provider                string   `yaml:"provider,omitempty"`
+	Providers               []string `yaml:"providers,omitempty"`
+	TimeZone                string   `yaml:"time_zone"`
+	Model                   string   `yaml:"model"`
+	MaxTotalTokens          int64    `yaml:"max_total_tokens"`
+	MaxCumulativeTokens     int64    `yaml:"max_cumulative_tokens,omitempty"`
+	ExecutionTimeoutSeconds int      `yaml:"execution_timeout_seconds"`
+	MaxConsecutiveFailures  int      `yaml:"max_consecutive_failures"`
+	Environment             string   `yaml:"environment"`
 }
 
 type CredentialRef struct {
@@ -112,6 +128,8 @@ type Automation struct {
 	Enabled     *bool              `yaml:"enabled,omitempty"`
 	Schedule    string             `yaml:"schedule"`
 	TimeZone    string             `yaml:"time_zone,omitempty"`
+	Provider    string             `yaml:"provider,omitempty"`
+	Providers   []string           `yaml:"providers,omitempty"`
 	Environment string             `yaml:"environment,omitempty"`
 	Runtime     RuntimeConfig      `yaml:"runtime,omitempty"`
 	Prompt      PromptConfig       `yaml:"prompt"`
@@ -154,6 +172,18 @@ type PromptConfig struct {
 	Vars     map[string]string `yaml:"vars,omitempty"`
 }
 
+// ProviderBinding holds the fully resolved execution settings for one
+// (automation, provider) pair when an automation runs on one or more named providers.
+type ProviderBinding struct {
+	ProviderName   string
+	Provider       ProviderConfig
+	DisplayName    string // "<factory>/<automation>" or "<factory>/<automation>@<provider>" on multi-trigger fan-out
+	Agent          string
+	Model          string
+	RenderedPrompt string
+	PromptSHA256   string
+}
+
 // ResolvedAutomation is a fully validated, merged, and rendered automation ready for planning/applying.
 type ResolvedAutomation struct {
 	DisplayName             string
@@ -162,6 +192,9 @@ type ResolvedAutomation struct {
 	Enabled                 bool
 	Schedule                string
 	TimeZone                string
+	ProviderName            string            // primary (first) bound provider name
+	ProviderNames           []string          // all bound provider names in declared order
+	Providers               []ProviderBinding // resolved per-provider bindings in declared order
 	Agent                   string
 	Model                   string
 	MaxTotalTokens          int64
@@ -190,16 +223,18 @@ type ResolvedAutomation struct {
 
 // LoadedFactory holds the full validated factory graph.
 type LoadedFactory struct {
-	RootDir      string
-	Factory      Factory
-	Environments map[string]Environment
-	Automations  []ResolvedAutomation
+	RootDir          string
+	Factory          Factory
+	Providers        map[string]ProviderConfig // normalized map of all providers (legacy singular provider -> "default")
+	DefaultProviders []string                  // effective default provider name(s) for automations
+	Environments     map[string]Environment
+	Automations      []ResolvedAutomation
 
 	// FrozenPaths, BranchRoot, and HiddenVerify are the effective guardrails.
 	FrozenPaths  []string
 	BranchRoot   string
 	HiddenVerify []VerifyStep
-	// WorstCaseDailyTokens sums RunsPerDay * MaxTotalTokens over enabled automations.
+	// WorstCaseDailyTokens sums RunsPerDay * MaxTotalTokens across enabled automation provider bindings.
 	WorstCaseDailyTokens int64
 	// Warnings are non-fatal findings (fatal under `validate --strict`).
 	Warnings []string

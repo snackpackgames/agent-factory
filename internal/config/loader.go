@@ -19,6 +19,7 @@ import (
 var (
 	placeholderRe = regexp.MustCompile(`\{\{([A-Z0-9_]+)\}\}`)
 	nameRe        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+	envVarNameRe  = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 // LoadOptions customizes how templates and remote refs are resolved.
@@ -42,7 +43,8 @@ func Load(factoryDir string, opts LoadOptions) (*LoadedFactory, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load %s: %w", factoryPath, err)
 	}
-	if err := validateFactory(factory); err != nil {
+	providers, defaultProviders, err := validateFactory(factory)
+	if err != nil {
 		return nil, fmt.Errorf("invalid factory.yaml: %w", err)
 	}
 
@@ -68,19 +70,21 @@ func Load(factoryDir string, opts LoadOptions) (*LoadedFactory, error) {
 		branchRoot = strings.TrimSpace(*factory.Guardrails.BranchRoot)
 	}
 
-	automations, err := loadAutomations(absDir, factory, envs, opts, frozen, branchRoot)
+	automations, err := loadAutomations(absDir, factory, providers, defaultProviders, envs, opts, frozen, branchRoot)
 	if err != nil {
 		return nil, err
 	}
 
 	lf := &LoadedFactory{
-		RootDir:      absDir,
-		Factory:      factory,
-		Environments: envs,
-		Automations:  automations,
-		FrozenPaths:  frozen,
-		BranchRoot:   branchRoot,
-		HiddenVerify: factory.Guardrails.HiddenVerify,
+		RootDir:          absDir,
+		Factory:          factory,
+		Providers:        providers,
+		DefaultProviders: defaultProviders,
+		Environments:     envs,
+		Automations:      automations,
+		FrozenPaths:      frozen,
+		BranchRoot:       branchRoot,
+		HiddenVerify:     factory.Guardrails.HiddenVerify,
 	}
 	if err := lintFactory(lf, factory.Guardrails.MaxDailyTokens); err != nil {
 		return nil, fmt.Errorf("invalid factory.yaml: %w", err)
@@ -102,28 +106,151 @@ func loadYAML[T any](path string) (T, error) {
 	return out, nil
 }
 
-func validateFactory(f Factory) error {
+func validateFactory(f Factory) (map[string]ProviderConfig, []string, error) {
 	if f.APIVersion != APIVersion {
-		return fmt.Errorf("unsupported apiVersion %q (expected %q)", f.APIVersion, APIVersion)
+		return nil, nil, fmt.Errorf("unsupported apiVersion %q (expected %q)", f.APIVersion, APIVersion)
 	}
 	if f.Kind != "Factory" {
-		return fmt.Errorf("unexpected kind %q (expected \"Factory\")", f.Kind)
+		return nil, nil, fmt.Errorf("unexpected kind %q (expected \"Factory\")", f.Kind)
 	}
 	if !nameRe.MatchString(f.Metadata.Name) {
-		return fmt.Errorf("metadata.name %q must match %s", f.Metadata.Name, nameRe.String())
+		return nil, nil, fmt.Errorf("metadata.name %q must match %s", f.Metadata.Name, nameRe.String())
 	}
-	if f.Provider.Type == "" {
-		return fmt.Errorf("provider.type is required")
+
+	providers, err := normalizeProviders(f)
+	if err != nil {
+		return nil, nil, err
 	}
-	switch f.Provider.Type {
-	case "gemini-triggers", "gemini-interactions":
+	defaultProviders, err := resolveDefaultProviders(f.Defaults, providers)
+	if err != nil {
+		return nil, nil, err
+	}
+	if err := validateGuardrails(f.Guardrails); err != nil {
+		return nil, nil, err
+	}
+	return providers, defaultProviders, nil
+}
+
+func normalizeProviders(f Factory) (map[string]ProviderConfig, error) {
+	hasSingle := f.Provider != nil
+	hasMulti := len(f.Providers) > 0
+	if hasSingle && hasMulti {
+		return nil, fmt.Errorf("cannot specify both provider and providers (use providers for named entries)")
+	}
+	if !hasSingle && !hasMulti {
+		return nil, fmt.Errorf("provider or providers is required")
+	}
+
+	out := make(map[string]ProviderConfig)
+	if hasSingle {
+		if err := validateProviderConfig("provider", *f.Provider); err != nil {
+			return nil, err
+		}
+		out[DefaultProviderName] = *f.Provider
+		return out, nil
+	}
+
+	keys := make([]string, 0, len(f.Providers))
+	for name := range f.Providers {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+
+	for _, name := range keys {
+		if !nameRe.MatchString(name) {
+			return nil, fmt.Errorf("providers.%s: provider name must match %s", name, nameRe.String())
+		}
+		cfg := f.Providers[name]
+		if err := validateProviderConfig("providers."+name, cfg); err != nil {
+			return nil, err
+		}
+		out[name] = cfg
+	}
+	return out, nil
+}
+
+func validateProviderConfig(field string, p ProviderConfig) error {
+	if p.Type == "" {
+		return fmt.Errorf("%s.type is required", field)
+	}
+	switch p.Type {
+	case ProviderTypeGeminiTriggers, ProviderTypeGeminiInteractions:
+		if strings.TrimSpace(p.Agent) == "" {
+			return fmt.Errorf("%s.agent is required (e.g. antigravity-preview-09-2026)", field)
+		}
 	default:
-		return fmt.Errorf("unsupported provider.type %q (supported: gemini-triggers, gemini-interactions)", f.Provider.Type)
+		return fmt.Errorf("unsupported %s.type %q (supported: %s, %s)", field, p.Type, ProviderTypeGeminiTriggers, ProviderTypeGeminiInteractions)
 	}
-	if f.Provider.Agent == "" {
-		return fmt.Errorf("provider.agent is required (e.g. antigravity-preview-09-2026)")
+	if env := strings.TrimSpace(p.APIKeyEnv); env != "" && !envVarNameRe.MatchString(env) {
+		return fmt.Errorf("%s.api_key_env %q must be a valid environment variable name", field, env)
 	}
-	return validateGuardrails(f.Guardrails)
+	if base := strings.TrimSpace(p.BaseURL); base != "" && !strings.HasPrefix(base, "http://") && !strings.HasPrefix(base, "https://") {
+		return fmt.Errorf("%s.base_url %q must start with http:// or https://", field, base)
+	}
+	return nil
+}
+
+func resolveDefaultProviders(d DefaultsConfig, providers map[string]ProviderConfig) ([]string, error) {
+	if strings.TrimSpace(d.Provider) != "" && len(d.Providers) > 0 {
+		return nil, fmt.Errorf("defaults cannot specify both provider and providers")
+	}
+	if name := strings.TrimSpace(d.Provider); name != "" {
+		if _, ok := providers[name]; !ok {
+			return nil, fmt.Errorf("defaults.provider %q not found in declared providers (%s)", name, strings.Join(sortedProviderKeys(providers), ", "))
+		}
+		return []string{name}, nil
+	}
+	if len(d.Providers) > 0 {
+		return validateProviderRefList("defaults.providers", d.Providers, providers)
+	}
+	if len(providers) == 1 {
+		for name := range providers {
+			return []string{name}, nil
+		}
+	}
+	return nil, nil
+}
+
+func validateProviderRefList(field string, refs []string, providers map[string]ProviderConfig) ([]string, error) {
+	seen := make(map[string]bool, len(refs))
+	out := make([]string, 0, len(refs))
+	for i, raw := range refs {
+		name := strings.TrimSpace(raw)
+		if name == "" {
+			return nil, fmt.Errorf("%s[%d] is empty", field, i)
+		}
+		if _, ok := providers[name]; !ok {
+			return nil, fmt.Errorf("%s[%d] references unknown provider %q (declared: %s)", field, i, name, strings.Join(sortedProviderKeys(providers), ", "))
+		}
+		if seen[name] {
+			return nil, fmt.Errorf("%s: duplicate provider %q", field, name)
+		}
+		seen[name] = true
+		out = append(out, name)
+	}
+	return out, nil
+}
+
+func sortedProviderKeys(m map[string]ProviderConfig) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+// SortedProviderNames returns all normalized provider names in deterministic sorted order.
+func (lf *LoadedFactory) SortedProviderNames() []string {
+	return sortedProviderKeys(lf.Providers)
+}
+
+// MaxTimeoutForProviderType returns the maximum allowed execution_timeout_seconds for a provider type.
+func MaxTimeoutForProviderType(providerType string) int {
+	if providerType == ProviderTypeGeminiInteractions {
+		return 3600
+	}
+	return 600
 }
 
 func loadEnvironments(dir string, declaredCreds map[string]CredentialRef) (map[string]Environment, error) {
@@ -204,6 +331,8 @@ func validateEnvironment(e Environment, declaredCreds map[string]CredentialRef) 
 func loadAutomations(
 	factoryDir string,
 	factory Factory,
+	providers map[string]ProviderConfig,
+	defaultProviders []string,
 	envs map[string]Environment,
 	opts LoadOptions,
 	frozen []string,
@@ -227,7 +356,7 @@ func loadAutomations(
 		if err != nil {
 			return nil, fmt.Errorf("load automation %s: %w", path, err)
 		}
-		ra, err := resolveAutomation(factoryDir, path, factory, envs, auto, opts, frozen, branchRoot)
+		ra, err := resolveAutomation(factoryDir, path, factory, providers, defaultProviders, envs, auto, opts, frozen, branchRoot)
 		if err != nil {
 			return nil, fmt.Errorf("invalid automation %s: %w", path, err)
 		}
@@ -252,6 +381,8 @@ func resolveAutomation(
 	factoryDir string,
 	autoPath string,
 	factory Factory,
+	providers map[string]ProviderConfig,
+	defaultProviders []string,
 	envs map[string]Environment,
 	auto Automation,
 	opts LoadOptions,
@@ -282,6 +413,11 @@ func resolveAutomation(
 		return zero, err
 	}
 
+	providerNames, err := resolveAutomationProviders(auto, defaultProviders, providers)
+	if err != nil {
+		return zero, err
+	}
+
 	enabled := true
 	if auto.Enabled != nil {
 		enabled = *auto.Enabled
@@ -304,11 +440,6 @@ func resolveAutomation(
 		return zero, fmt.Errorf("environment %q not found in environments/", envName)
 	}
 
-	model := firstNonEmpty(auto.Runtime.Model, factory.Defaults.Model)
-	if model == "" {
-		return zero, fmt.Errorf("runtime.model is required (set on automation or factory defaults)")
-	}
-
 	maxTokens := auto.Runtime.MaxTotalTokens
 	if maxTokens == 0 {
 		maxTokens = factory.Defaults.MaxTotalTokens
@@ -329,13 +460,6 @@ func resolveAutomation(
 	if timeout == 0 {
 		timeout = factory.Defaults.ExecutionTimeoutSeconds
 	}
-	maxTimeout := 600
-	if factory.Provider.Type == "gemini-interactions" {
-		maxTimeout = 3600
-	}
-	if timeout <= 0 || timeout > maxTimeout {
-		return zero, fmt.Errorf("runtime.execution_timeout_seconds must be between 1 and %d for provider %s (got %d)", maxTimeout, factory.Provider.Type, timeout)
-	}
 
 	maxFailures := auto.Runtime.MaxConsecutiveFailures
 	if maxFailures == 0 {
@@ -345,28 +469,29 @@ func resolveAutomation(
 		return zero, fmt.Errorf("runtime.max_consecutive_failures must be > 0")
 	}
 
-	promptText, err := renderPrompt(factoryDir, filepath.Dir(autoPath), factory, auto.Prompt, opts)
+	sourcePrompt, err := renderPrompt(factoryDir, filepath.Dir(autoPath), factory, auto.Prompt, opts)
 	if err != nil {
 		return zero, fmt.Errorf("prompt: %w", err)
 	}
+	sourceSum := sha256.Sum256([]byte(sourcePrompt))
+	sourceSHA := hex.EncodeToString(sourceSum[:])
 
-	sourceSum := sha256.Sum256([]byte(promptText))
+	baseDisplayName := fmt.Sprintf("%s/%s", factory.Metadata.Name, auto.Metadata.Name)
 	ra := ResolvedAutomation{
-		DisplayName:             fmt.Sprintf("%s/%s", factory.Metadata.Name, auto.Metadata.Name),
+		DisplayName:             baseDisplayName,
 		Name:                    auto.Metadata.Name,
 		Description:             auto.Metadata.Description,
 		Enabled:                 enabled,
 		Schedule:                strings.TrimSpace(auto.Schedule),
 		TimeZone:                tz,
-		Agent:                   factory.Provider.Agent,
-		Model:                   model,
+		ProviderNames:           providerNames,
 		MaxTotalTokens:          maxTokens,
 		MaxCumulativeTokens:     maxCumulative,
 		ExecutionTimeoutSeconds: timeout,
 		MaxConsecutiveFailures:  maxFailures,
 		EnvironmentName:         envName,
 		Environment:             env,
-		SourcePromptSHA256:      hex.EncodeToString(sourceSum[:]),
+		SourcePromptSHA256:      sourceSHA,
 		Objective:               auto.Objective,
 		Verify:                  auto.Verify,
 		RunsPerDay:              runsPerDay,
@@ -380,13 +505,76 @@ func resolveAutomation(
 	// The contract is opt-in: automations without objective/verify/output keep their
 	// prompt byte-for-byte, so adopting this release does not replace live triggers.
 	ra.HasContract = auto.Objective != nil || len(auto.Verify) > 0 || auto.Output != nil
-	if ra.HasContract {
-		promptText += RenderContract(factory.Metadata.Name, ra, frozen)
+
+	triggerBindings := 0
+	for _, pName := range providerNames {
+		if providers[pName].Type == ProviderTypeGeminiTriggers {
+			triggerBindings++
+		}
 	}
-	sum := sha256.Sum256([]byte(promptText))
-	ra.RenderedPrompt = promptText
-	ra.PromptSHA256 = hex.EncodeToString(sum[:])
+
+	bindings := make([]ProviderBinding, 0, len(providerNames))
+	for _, pName := range providerNames {
+		pCfg := providers[pName]
+		model := firstNonEmpty(auto.Runtime.Model, pCfg.Model, factory.Defaults.Model)
+		if model == "" {
+			return zero, fmt.Errorf("runtime.model is required (set on automation, provider %q, or factory defaults)", pName)
+		}
+		maxTimeout := MaxTimeoutForProviderType(pCfg.Type)
+		if timeout <= 0 || timeout > maxTimeout {
+			return zero, fmt.Errorf("runtime.execution_timeout_seconds must be between 1 and %d for provider %q (%s) (got %d)", maxTimeout, pName, pCfg.Type, timeout)
+		}
+
+		bindingDisplay := baseDisplayName
+		if triggerBindings > 1 && pCfg.Type == ProviderTypeGeminiTriggers {
+			bindingDisplay = fmt.Sprintf("%s@%s", baseDisplayName, pName)
+		}
+
+		promptText := sourcePrompt
+		if ra.HasContract {
+			raForContract := ra
+			raForContract.Model = model
+			promptText += RenderContract(factory.Metadata.Name, raForContract, frozen)
+		}
+		sum := sha256.Sum256([]byte(promptText))
+
+		bindings = append(bindings, ProviderBinding{
+			ProviderName:   pName,
+			Provider:       pCfg,
+			DisplayName:    bindingDisplay,
+			Agent:          pCfg.Agent,
+			Model:          model,
+			RenderedPrompt: promptText,
+			PromptSHA256:   hex.EncodeToString(sum[:]),
+		})
+	}
+
+	ra.Providers = bindings
+	ra.ProviderName = bindings[0].ProviderName
+	ra.Agent = bindings[0].Agent
+	ra.Model = bindings[0].Model
+	ra.RenderedPrompt = bindings[0].RenderedPrompt
+	ra.PromptSHA256 = bindings[0].PromptSHA256
 	return ra, nil
+}
+
+func resolveAutomationProviders(auto Automation, defaultProviders []string, providers map[string]ProviderConfig) ([]string, error) {
+	if strings.TrimSpace(auto.Provider) != "" && len(auto.Providers) > 0 {
+		return nil, fmt.Errorf("cannot specify both provider and providers on an automation")
+	}
+	if name := strings.TrimSpace(auto.Provider); name != "" {
+		if _, ok := providers[name]; !ok {
+			return nil, fmt.Errorf("provider %q not found in factory.yaml providers (%s)", name, strings.Join(sortedProviderKeys(providers), ", "))
+		}
+		return []string{name}, nil
+	}
+	if len(auto.Providers) > 0 {
+		return validateProviderRefList("providers", auto.Providers, providers)
+	}
+	if len(defaultProviders) > 0 {
+		return append([]string(nil), defaultProviders...), nil
+	}
+	return nil, fmt.Errorf("provider is required (set provider or providers on automation, or defaults.provider/defaults.providers in factory.yaml)")
 }
 
 func renderPrompt(

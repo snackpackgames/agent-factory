@@ -27,24 +27,41 @@ const (
 
 // PlanAction describes the desired vs live state for one trigger.
 type PlanAction struct {
-	Type        ActionType
-	DisplayName string
-	TriggerID   string
-	Desired     *gemini.Trigger
-	Live        *gemini.Trigger
-	Changes     []string
+	Type         ActionType
+	DisplayName  string
+	ProviderName string
+	TriggerID    string
+	Desired      *gemini.Trigger
+	Live         *gemini.Trigger
+	Changes      []string
 }
 
-// Plan holds all actions and preflight findings for a factory.
+// Plan holds all actions and preflight findings for a factory (or one provider backend).
 type Plan struct {
-	FactoryName        string
-	Actions            []PlanAction
-	MissingCredentials []string
+	FactoryName               string
+	ProviderLabel             string
+	Actions                   []PlanAction
+	MissingCredentials        []string
+	SkippedNonTriggerBindings int
 	// Warnings are carried over from config loading (e.g. missing objective/verify).
 	Warnings []string
 	// WorstCaseDailyTokens and MaxDailyTokens summarise factory-wide spend.
 	WorstCaseDailyTokens int64
 	MaxDailyTokens       int64
+}
+
+// PlanOptions customizes multi-provider trigger reconciliation planning.
+type PlanOptions struct {
+	Prune bool
+	// ProviderNames restricts planning to trigger bindings matching these provider names.
+	// Empty means all gemini-triggers providers in the factory.
+	ProviderNames []string
+	// OwnedDisplayNames optionally lists every factory-owned trigger DisplayName on the
+	// same remote backend (across all providers sharing that backend), preventing sibling
+	// providers' triggers from being classified as orphans when filtering by ProviderNames.
+	OwnedDisplayNames map[string]bool
+	// ProviderLabel is displayed in plan headers when planning a multi-provider factory.
+	ProviderLabel string
 }
 
 // HasChanges returns true if any create, update, or delete would execute.
@@ -57,30 +74,47 @@ func (p Plan) HasChanges() bool {
 	return false
 }
 
-// BuildDesiredTrigger converts a resolved YAML automation into a Gemini Trigger payload.
-func BuildDesiredTrigger(a config.ResolvedAutomation) gemini.Trigger {
+// BuildDesiredTriggerForBinding converts a specific (automation, provider) binding
+// into a Gemini Trigger payload.
+func BuildDesiredTriggerForBinding(a config.ResolvedAutomation, b config.ProviderBinding) gemini.Trigger {
 	status := "active"
 	if !a.Enabled {
 		status = "paused"
 	}
+	displayName := b.DisplayName
+	if displayName == "" {
+		displayName = a.DisplayName
+	}
+	agent := b.Agent
+	if agent == "" {
+		agent = a.Agent
+	}
+	model := b.Model
+	if model == "" {
+		model = a.Model
+	}
+	prompt := b.RenderedPrompt
+	if prompt == "" {
+		prompt = a.RenderedPrompt
+	}
 	return gemini.Trigger{
-		DisplayName:             a.DisplayName,
+		DisplayName:             displayName,
 		Schedule:                a.Schedule,
 		TimeZone:                a.TimeZone,
 		Status:                  status,
 		MaxConsecutiveFailures:  a.MaxConsecutiveFailures,
 		ExecutionTimeoutSeconds: a.ExecutionTimeoutSeconds,
 		Interaction: gemini.InteractionRequest{
-			Agent: a.Agent,
+			Agent: agent,
 			AgentConfig: gemini.AgentConfig{
 				Type:           "antigravity",
-				Model:          a.Model,
+				Model:          model,
 				MaxTotalTokens: strconv.FormatInt(a.MaxTotalTokens, 10),
 			},
 			Input: gemini.InputParts{
 				{
 					Type: "text",
-					Text: a.RenderedPrompt,
+					Text: prompt,
 				},
 			},
 			Environment: gemini.EnvironmentSpec{
@@ -93,6 +127,22 @@ func BuildDesiredTrigger(a config.ResolvedAutomation) gemini.Trigger {
 	}
 }
 
+// BuildDesiredTrigger converts a resolved YAML automation into a Gemini Trigger payload
+// using its primary binding (or top-level fields when constructed directly).
+func BuildDesiredTrigger(a config.ResolvedAutomation) gemini.Trigger {
+	if len(a.Providers) > 0 {
+		return BuildDesiredTriggerForBinding(a, a.Providers[0])
+	}
+	return BuildDesiredTriggerForBinding(a, config.ProviderBinding{
+		ProviderName:   a.ProviderName,
+		DisplayName:    a.DisplayName,
+		Agent:          a.Agent,
+		Model:          a.Model,
+		RenderedPrompt: a.RenderedPrompt,
+		PromptSHA256:   a.PromptSHA256,
+	})
+}
+
 // ComputePlan diffs the desired YAML factory against live Gemini Triggers and Credentials.
 // Only live triggers whose display_name begins with "<factory.name>/" are owned by this factory.
 func ComputePlan(
@@ -101,8 +151,20 @@ func ComputePlan(
 	liveCreds []gemini.Credential,
 	prune bool,
 ) Plan {
+	return ComputePlanWithOptions(loaded, liveTriggers, liveCreds, PlanOptions{Prune: prune})
+}
+
+// ComputePlanWithOptions diffs desired trigger bindings (optionally scoped to specific named
+// providers) against live Gemini Triggers and Credentials.
+func ComputePlanWithOptions(
+	loaded *config.LoadedFactory,
+	liveTriggers []gemini.Trigger,
+	liveCreds []gemini.Credential,
+	opts PlanOptions,
+) Plan {
 	plan := Plan{
 		FactoryName:          loaded.Factory.Metadata.Name,
+		ProviderLabel:        opts.ProviderLabel,
 		Warnings:             loaded.Warnings,
 		WorstCaseDailyTokens: loaded.WorstCaseDailyTokens,
 		MaxDailyTokens:       loaded.Factory.Guardrails.MaxDailyTokens,
@@ -119,6 +181,11 @@ func ComputePlan(
 	}
 	sort.Strings(plan.MissingCredentials)
 
+	allowedProviders := make(map[string]bool, len(opts.ProviderNames))
+	for _, p := range opts.ProviderNames {
+		allowedProviders[p] = true
+	}
+
 	prefix := loaded.Factory.Metadata.Name + "/"
 	liveByName := make(map[string]gemini.Trigger)
 	for _, lt := range liveTriggers {
@@ -128,46 +195,81 @@ func ComputePlan(
 	}
 
 	seen := make(map[string]bool)
-	for _, auto := range loaded.Automations {
-		desired := BuildDesiredTrigger(auto)
-		seen[desired.DisplayName] = true
+	for name := range opts.OwnedDisplayNames {
+		seen[name] = true
+	}
 
-		live, exists := liveByName[desired.DisplayName]
-		if !exists {
-			d := desired
-			plan.Actions = append(plan.Actions, PlanAction{
-				Type:        ActionCreate,
-				DisplayName: desired.DisplayName,
-				Desired:     &d,
-				Changes: []string{
+	for _, auto := range loaded.Automations {
+		bindings := auto.Providers
+		if len(bindings) == 0 {
+			bindings = []config.ProviderBinding{{
+				ProviderName:   auto.ProviderName,
+				DisplayName:    auto.DisplayName,
+				Agent:          auto.Agent,
+				Model:          auto.Model,
+				RenderedPrompt: auto.RenderedPrompt,
+				PromptSHA256:   auto.PromptSHA256,
+			}}
+		}
+
+		for _, b := range bindings {
+			// Skip non-trigger providers (e.g. gemini-interactions) during trigger reconciliation.
+			// Empty Type is treated as trigger-capable for legacy unit-test structs.
+			if b.Provider.Type != "" && b.Provider.Type != config.ProviderTypeGeminiTriggers {
+				plan.SkippedNonTriggerBindings++
+				continue
+			}
+			if len(allowedProviders) > 0 && !allowedProviders[b.ProviderName] {
+				continue
+			}
+
+			desired := BuildDesiredTriggerForBinding(auto, b)
+			seen[desired.DisplayName] = true
+
+			live, exists := liveByName[desired.DisplayName]
+			if !exists {
+				d := desired
+				changes := []string{
 					fmt.Sprintf("schedule=%q (%s)", desired.Schedule, desired.TimeZone),
 					fmt.Sprintf("model=%s max_total_tokens=%s", desired.Interaction.AgentConfig.Model, desired.Interaction.AgentConfig.MaxTotalTokens),
 					fmt.Sprintf("status=%s", desired.Status),
-				},
-			})
-			continue
-		}
+				}
+				if b.ProviderName != "" && len(loaded.Providers) > 1 {
+					changes = append([]string{fmt.Sprintf("provider=%s", b.ProviderName)}, changes...)
+				}
+				plan.Actions = append(plan.Actions, PlanAction{
+					Type:         ActionCreate,
+					DisplayName:  desired.DisplayName,
+					ProviderName: b.ProviderName,
+					Desired:      &d,
+					Changes:      changes,
+				})
+				continue
+			}
 
-		changes := diffTriggers(desired, live)
-		d := desired
-		l := live
-		if len(changes) == 0 {
-			plan.Actions = append(plan.Actions, PlanAction{
-				Type:        ActionUnchanged,
-				DisplayName: desired.DisplayName,
-				TriggerID:   live.ID,
-				Desired:     &d,
-				Live:        &l,
-			})
-		} else {
-			plan.Actions = append(plan.Actions, PlanAction{
-				Type:        ActionUpdate,
-				DisplayName: desired.DisplayName,
-				TriggerID:   live.ID,
-				Desired:     &d,
-				Live:        &l,
-				Changes:     changes,
-			})
+			changes := diffTriggers(desired, live)
+			d := desired
+			l := live
+			if len(changes) == 0 {
+				plan.Actions = append(plan.Actions, PlanAction{
+					Type:         ActionUnchanged,
+					DisplayName:  desired.DisplayName,
+					ProviderName: b.ProviderName,
+					TriggerID:    live.ID,
+					Desired:      &d,
+					Live:         &l,
+				})
+			} else {
+				plan.Actions = append(plan.Actions, PlanAction{
+					Type:         ActionUpdate,
+					DisplayName:  desired.DisplayName,
+					ProviderName: b.ProviderName,
+					TriggerID:    live.ID,
+					Desired:      &d,
+					Live:         &l,
+					Changes:      changes,
+				})
+			}
 		}
 	}
 
@@ -184,7 +286,7 @@ func ComputePlan(
 		l := live
 		actType := ActionOrphan
 		changes := []string{"not declared in .agent-factory/automations/ (pass --prune to delete)"}
-		if prune {
+		if opts.Prune {
 			actType = ActionDelete
 			changes = []string{"removed from .agent-factory/automations/ (--prune enabled)"}
 		}
@@ -354,7 +456,11 @@ func Apply(ctx context.Context, api TriggerAPI, plan Plan) ([]string, error) {
 // FormatPlanText formats a human-friendly terminal diff.
 func FormatPlanText(plan Plan) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "Agent Factory Plan: %s\n", plan.FactoryName)
+	title := plan.FactoryName
+	if plan.ProviderLabel != "" {
+		title += " (provider: " + plan.ProviderLabel + ")"
+	}
+	fmt.Fprintf(&b, "Agent Factory Plan: %s\n", title)
 	fmt.Fprintf(&b, "%s\n", strings.Repeat("=", 40))
 
 	if len(plan.MissingCredentials) > 0 {
@@ -391,6 +497,9 @@ func FormatPlanText(plan Plan) string {
 
 	fmt.Fprintf(&b, "\nPlan: %d to create, %d to update, %d to delete, %d unchanged, %d orphan.\n",
 		counts[ActionCreate], counts[ActionUpdate], counts[ActionDelete], counts[ActionUnchanged], counts[ActionOrphan])
+	if plan.SkippedNonTriggerBindings > 0 {
+		fmt.Fprintf(&b, "Note: %d automation binding(s) use non-trigger providers (run via `agent-factory exec`).\n", plan.SkippedNonTriggerBindings)
+	}
 	fmt.Fprintf(&b, "Worst-case spend: %s\n", spendLine(plan))
 	if len(plan.Warnings) > 0 {
 		b.WriteString("\nWarnings:\n")
@@ -404,7 +513,11 @@ func FormatPlanText(plan Plan) string {
 // FormatPlanMarkdown formats a clean PR comment summary.
 func FormatPlanMarkdown(plan Plan) string {
 	var b strings.Builder
-	fmt.Fprintf(&b, "### Agent Factory Plan (`%s`)\n\n", plan.FactoryName)
+	if plan.ProviderLabel != "" {
+		fmt.Fprintf(&b, "### Agent Factory Plan (`%s` · provider `%s`)\n\n", plan.FactoryName, plan.ProviderLabel)
+	} else {
+		fmt.Fprintf(&b, "### Agent Factory Plan (`%s`)\n\n", plan.FactoryName)
+	}
 
 	if len(plan.MissingCredentials) > 0 {
 		b.WriteString("> [!WARNING]\n> Missing Gemini credentials (must be provisioned before `apply`):\n")
@@ -439,6 +552,9 @@ func FormatPlanMarkdown(plan Plan) string {
 
 	fmt.Fprintf(&b, "\n**Summary:** %d to create, %d to update, %d to delete, %d unchanged, %d orphan.\n",
 		counts[ActionCreate], counts[ActionUpdate], counts[ActionDelete], counts[ActionUnchanged], counts[ActionOrphan])
+	if plan.SkippedNonTriggerBindings > 0 {
+		fmt.Fprintf(&b, "\n> %d automation binding(s) use non-trigger providers (run via `agent-factory exec`).\n", plan.SkippedNonTriggerBindings)
+	}
 	fmt.Fprintf(&b, "\n**Worst-case spend:** %s\n", spendLine(plan))
 	if len(plan.Warnings) > 0 {
 		fmt.Fprintf(&b, "\n<details><summary>%d warning(s)</summary>\n\n", len(plan.Warnings))
