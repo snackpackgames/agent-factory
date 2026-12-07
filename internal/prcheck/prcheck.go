@@ -196,8 +196,8 @@ func checkResult(rep *Report, a *config.ResolvedAutomation, res *RunResult) {
 	if res.PromptSHA256 != a.SourcePromptSHA256 {
 		rep.add(Warn, "provenance", fmt.Sprintf("run used prompt sha256 %s, base config is now %s (prompt changed since this run, or the agent misreported it)", short(res.PromptSHA256), short(a.SourcePromptSHA256)))
 	}
-	if res.Model != "" && res.Model != a.Model {
-		rep.add(Warn, "provenance", fmt.Sprintf("run reports model %q, base config declares %q", res.Model, a.Model))
+	if declared := a.UniqueModels(); len(declared) > 0 && res.Model != "" && !matchesDeclaredModel(declared, res.Model) {
+		rep.add(Warn, "provenance", fmt.Sprintf("run reports model %q, base config declares %s", res.Model, formatDeclaredModels(declared)))
 	}
 
 	if a.Objective != nil {
@@ -397,4 +397,24 @@ func uniqueSorted(in []string) []string {
 	}
 	sort.Strings(out)
 	return out
+}
+
+func matchesDeclaredModel(models []string, model string) bool {
+	for _, m := range models {
+		if m == model {
+			return true
+		}
+	}
+	return false
+}
+
+func formatDeclaredModels(models []string) string {
+	if len(models) == 1 {
+		return fmt.Sprintf("%q", models[0])
+	}
+	quoted := make([]string, len(models))
+	for i, m := range models {
+		quoted[i] = fmt.Sprintf("%q", m)
+	}
+	return strings.Join(quoted, " / ")
 }

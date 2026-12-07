@@ -273,7 +273,11 @@ func exampleResultBlock(factoryName string, a ResolvedAutomation) string {
 	b.WriteString(ResultBlockMarker + "\n{\n")
 	fmt.Fprintf(&b, "  \"automation\": %s,\n", strconv.Quote(factoryName+"/"+a.Name))
 	fmt.Fprintf(&b, "  \"prompt_sha256\": %s,\n", strconv.Quote(a.SourcePromptSHA256))
-	fmt.Fprintf(&b, "  \"model\": %s,\n", strconv.Quote(a.Model))
+	modelVal := a.Model
+	if modelVal == "" {
+		modelVal = "<model used>"
+	}
+	fmt.Fprintf(&b, "  \"model\": %s,\n", strconv.Quote(modelVal))
 	fmt.Fprintf(&b, "  \"done_when\": %s,\n", list(criteria, "[", "]"))
 	fmt.Fprintf(&b, "  \"verify\": %s,\n", list(verify, "[", "]"))
 	fmt.Fprintf(&b, "  \"artifacts\": %s\n", list(arts, "{", "}"))
@@ -295,8 +299,10 @@ func lintFactory(lf *LoadedFactory, maxDaily int64) error {
 		if !a.Enabled {
 			continue
 		}
-		total += int64(a.RunsPerDay) * a.MaxTotalTokens
-		if a.Environment.Sandbox.Persist {
+		if a.MaxTotalTokens > 0 {
+			total += int64(a.RunsPerDay) * a.MaxTotalTokens * int64(dailyTokenMultiplier(a))
+		}
+		if a.EnvironmentName != "" && a.Environment.Sandbox.Persist {
 			persistUsers[a.EnvironmentName] = append(persistUsers[a.EnvironmentName], a.Name)
 		}
 	}
@@ -317,4 +323,35 @@ func lintFactory(lf *LoadedFactory, maxDaily int64) error {
 		return fmt.Errorf("worst-case daily spend %d tokens exceeds guardrails.max_daily_tokens %d (sum of runs/day x max_total_tokens over enabled automations)", total, maxDaily)
 	}
 	return nil
+}
+
+// dailyTokenMultiplier returns how many scheduled token-capped bindings an
+// automation fans out to. Trigger bindings count when present (so pairing a
+// scheduled trigger with an on-demand interactions binding does not double-count
+// daily spend); otherwise direct-exec bindings (e.g. cron-driven interactions) count.
+func dailyTokenMultiplier(a ResolvedAutomation) int {
+	bindings := a.EffectiveBindings()
+	triggerCount, execCount, legacyCount := 0, 0, 0
+	for _, b := range bindings {
+		if b.Provider.Type == "" {
+			legacyCount++
+			continue
+		}
+		caps, err := CapabilitiesFor(b.Provider.Type)
+		if err != nil || !caps.CountsInDailyCap {
+			continue
+		}
+		if caps.ReconcileTriggers {
+			triggerCount++
+		} else if caps.DirectExec {
+			execCount++
+		}
+	}
+	if triggerCount > 0 {
+		return triggerCount
+	}
+	if execCount > 0 {
+		return execCount
+	}
+	return legacyCount
 }

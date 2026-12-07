@@ -6,11 +6,16 @@ metadata:
   repo: owner/my-project
   default_branch: main
 
-provider:
-  type: gemini-triggers
-  agent: antigravity-preview-09-2026
+providers:
+  triggers:
+    type: gemini-triggers
+    agent: antigravity-preview-09-2026
+  interactions:
+    type: gemini-interactions
+    agent: antigravity-preview-09-2026
 
 defaults:
+  provider: triggers
   time_zone: America/Los_Angeles
   model: gemini-3.8-flash
   max_total_tokens: 400000

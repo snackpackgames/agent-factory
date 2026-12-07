@@ -6,15 +6,19 @@ branding:
 
 inputs:
   command:
-    description: "Command to run: validate | plan | apply | run | exec | env-warm | status | doctor | inspect | delete-triggers | check-pr"
+    description: "Command to run: validate | render | plan | apply | run | exec | env-warm | status | doctor | inspect | delete-triggers | check-pr"
     required: true
     default: "plan"
   dir:
     description: "Path to .agent-factory directory"
     required: false
     default: ".agent-factory"
+  provider:
+    description: "Optional named provider from factory.yaml to target (leave empty to route automatically)"
+    required: false
+    default: ""
   automation:
-    description: "Automation name (for run/exec), environment name (for env-warm), or Interaction ID (for inspect)"
+    description: "Automation name (for run/exec/render), environment name (for env-warm), or Interaction ID (for inspect)"
     required: false
     default: ""
   environment:
@@ -80,6 +84,21 @@ outputs:
   environment_id:
     description: "Active Gemini Managed Agents environment_id (populated when command is 'exec' or 'env-warm')"
     value: ${{ steps.exec.outputs.environment_id }}
+  prompt:
+    description: "Compiled automation prompt + run contract (populated when command is 'render')"
+    value: ${{ steps.exec.outputs.prompt }}
+  model:
+    description: "Resolved model for the rendered automation binding (populated when command is 'render')"
+    value: ${{ steps.exec.outputs.model }}
+  enabled:
+    description: "Whether the rendered automation is enabled ('true'/'false', populated when command is 'render')"
+    value: ${{ steps.exec.outputs.enabled }}
+  provider:
+    description: "Resolved provider name for the rendered automation (populated when command is 'render')"
+    value: ${{ steps.exec.outputs.provider }}
+  prompt_sha256:
+    description: "SHA-256 of the rendered prompt (populated when command is 'render')"
+    value: ${{ steps.exec.outputs.prompt_sha256 }}
 
 runs:
   using: "composite"
@@ -111,6 +130,7 @@ runs:
         GEMINI_API_KEY: ${{ inputs.gemini_api_key }}
         INPUT_COMMAND: ${{ inputs.command }}
         INPUT_DIR: ${{ inputs.dir }}
+        INPUT_PROVIDER: ${{ inputs.provider }}
         INPUT_AUTOMATION: ${{ inputs.automation }}
         INPUT_ENVIRONMENT: ${{ inputs.environment }}
         INPUT_ENVIRONMENT_ID: ${{ inputs.environment_id }}
@@ -135,6 +155,15 @@ runs:
         if [ "${INPUT_RESPECT_ENABLED}" = "true" ]; then
           RESPECT_FLAG="--respect-enabled"
         fi
+        run_af() {
+          local sub="$1"
+          shift
+          local args=("$sub" --dir "${INPUT_DIR}")
+          if [ -n "${INPUT_PROVIDER}" ]; then
+            args+=(--provider "${INPUT_PROVIDER}")
+          fi
+          "$BIN" "${args[@]}" "$@"
+        }
 
         CACHED_ENV_ID=""
         if [ -s "${ENV_CACHE_FILE}" ]; then
@@ -149,11 +178,30 @@ runs:
         RC=0
         case "${INPUT_COMMAND}" in
           validate)
-            STRICT_FLAG=""
+            VAL_EXTRA=()
             if [ "${INPUT_STRICT}" = "true" ]; then
-              STRICT_FLAG="--strict"
+              VAL_EXTRA+=(--strict)
             fi
-            "$BIN" validate --dir "${INPUT_DIR}" ${STRICT_FLAG} || RC=$?
+            run_af validate "${VAL_EXTRA[@]}" || RC=$?
+            ;;
+          render)
+            if [ -z "${INPUT_AUTOMATION}" ]; then
+              echo "Error: inputs.automation is required when command=render" >&2
+              exit 2
+            fi
+            RENDER_JSON="$(run_af render --format json "${INPUT_AUTOMATION}")" || RC=$?
+            if [ "${RC}" -eq 0 ]; then
+              DELIM="EOF_PROMPT_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+              {
+                echo "enabled=$(jq -r '.enabled' <<< "$RENDER_JSON")"
+                echo "model=$(jq -r '.model // ""' <<< "$RENDER_JSON")"
+                echo "provider=$(jq -r '.provider // ""' <<< "$RENDER_JSON")"
+                echo "prompt_sha256=$(jq -r '.prompt_sha256 // ""' <<< "$RENDER_JSON")"
+                echo "prompt<<${DELIM}"
+                jq -r '.prompt' <<< "$RENDER_JSON"
+                echo "${DELIM}"
+              } >> "$GITHUB_OUTPUT"
+            fi
             ;;
           check-pr)
             if [ -z "${GITHUB_HEAD_REF:-}" ]; then
@@ -191,7 +239,11 @@ runs:
             fi
             ;;
           plan)
-            PLAN_MD="$("$BIN" plan --dir "${INPUT_DIR}" --markdown ${PRUNE_FLAG})" || RC=$?
+            PLAN_EXTRA=(--markdown)
+            if [ -n "${PRUNE_FLAG}" ]; then
+              PLAN_EXTRA+=("${PRUNE_FLAG}")
+            fi
+            PLAN_MD="$(run_af plan "${PLAN_EXTRA[@]}")" || RC=$?
             if [ "${RC}" -eq 0 ]; then
               echo "$PLAN_MD"
               {
@@ -202,54 +254,63 @@ runs:
             fi
             ;;
           apply)
-            "$BIN" apply --dir "${INPUT_DIR}" ${PRUNE_FLAG} || RC=$?
+            APPLY_EXTRA=()
+            if [ -n "${PRUNE_FLAG}" ]; then
+              APPLY_EXTRA+=("${PRUNE_FLAG}")
+            fi
+            run_af apply "${APPLY_EXTRA[@]}" || RC=$?
             ;;
           run)
             if [ -z "${INPUT_AUTOMATION}" ]; then
               echo "Error: inputs.automation is required when command=run" >&2
               exit 2
             fi
-            "$BIN" run --dir "${INPUT_DIR}" "${INPUT_AUTOMATION}" || RC=$?
+            run_af run "${INPUT_AUTOMATION}" || RC=$?
             ;;
           exec)
             if [ -z "${INPUT_AUTOMATION}" ]; then
               echo "Error: inputs.automation is required when command=exec" >&2
               exit 2
             fi
-            EXEC_ARGS=(exec --dir "${INPUT_DIR}" --write-environment-id "${ENV_NEW_FILE}")
+            EXEC_EXTRA=(--write-environment-id "${ENV_NEW_FILE}")
             if [ -n "${RESPECT_FLAG}" ]; then
-              EXEC_ARGS+=("${RESPECT_FLAG}")
+              EXEC_EXTRA+=("${RESPECT_FLAG}")
             fi
             if [ "${INPUT_FRESH_ENVIRONMENT}" = "true" ]; then
-              EXEC_ARGS+=(--fresh-environment)
+              EXEC_EXTRA+=(--fresh-environment)
             elif [ -n "${SELECTED_ENV_ID}" ]; then
-              EXEC_ARGS+=(--environment-id "${SELECTED_ENV_ID}")
+              EXEC_EXTRA+=(--environment-id "${SELECTED_ENV_ID}")
             fi
-            EXEC_ARGS+=("${INPUT_AUTOMATION}")
-            "$BIN" "${EXEC_ARGS[@]}" || RC=$?
+            EXEC_EXTRA+=("${INPUT_AUTOMATION}")
+            run_af exec "${EXEC_EXTRA[@]}" || RC=$?
             ;;
           env-warm)
             ENV_TARGET="${INPUT_ENVIRONMENT}"
             if [ -n "${INPUT_AUTOMATION}" ]; then
               ENV_TARGET="${INPUT_AUTOMATION}"
             fi
-            "$BIN" env warm --dir "${INPUT_DIR}" --write-environment-id "${ENV_NEW_FILE}" "${ENV_TARGET}" || RC=$?
+            ENV_ARGS=(env warm --dir "${INPUT_DIR}" --write-environment-id "${ENV_NEW_FILE}")
+            if [ -n "${INPUT_PROVIDER}" ]; then
+              ENV_ARGS+=(--provider "${INPUT_PROVIDER}")
+            fi
+            ENV_ARGS+=("${ENV_TARGET}")
+            "$BIN" "${ENV_ARGS[@]}" || RC=$?
             ;;
           status)
-            "$BIN" status --dir "${INPUT_DIR}" || RC=$?
+            run_af status || RC=$?
             ;;
           doctor)
-            "$BIN" doctor --dir "${INPUT_DIR}" || RC=$?
+            run_af doctor || RC=$?
             ;;
           delete-triggers)
-            "$BIN" delete-triggers --dir "${INPUT_DIR}" || RC=$?
+            run_af delete-triggers || RC=$?
             ;;
           inspect)
             if [ -z "${INPUT_AUTOMATION}" ]; then
               echo "Error: inputs.automation (interaction ID) is required when command=inspect" >&2
               exit 2
             fi
-            "$BIN" inspect "${INPUT_AUTOMATION}" || RC=$?
+            run_af inspect "${INPUT_AUTOMATION}" || RC=$?
             ;;
           *)
             echo "Unknown command: ${INPUT_COMMAND}" >&2
