@@ -5,15 +5,133 @@ on:
   push:
     branches: [main]
 
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
         with:
           go-version: "1.24"
-      - run: go vet ./...
-      - run: go test -race -v ./...
-      - run: go build -o ./bin/agent-factory ./cmd/agent-factory
-      - run: ./bin/agent-factory validate --dir examples/basic/.agent-factory
+      - name: Check gofmt
+        run: |
+          UNFMT="$(gofmt -l .)"
+          if [ -n "$UNFMT" ]; then
+            echo "Files need gofmt:" >&2
+            echo "$UNFMT" >&2
+            exit 1
+          fi
+      - name: Run go vet
+        run: go vet ./...
+      - name: Check go.mod cleanliness
+        run: |
+          go mod verify
+          go mod tidy
+          git diff --exit-code go.mod go.sum
+      - name: Validate JSON Schemas
+        run: |
+          for f in schemas/*.json; do
+            jq empty "$f"
+          done
+
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Run tests with race detector and coverage (Linux)
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          go test -race -count=1 -coverprofile=coverage.out -covermode=atomic ./...
+          TOTAL="$(go tool cover -func=coverage.out | awk '/^total:/ { gsub("%", "", $3); print $3 }')"
+          echo "Total statement coverage: ${TOTAL}%"
+          {
+            echo "### Go Coverage"
+            echo ""
+            echo "**Total statement coverage:** \`${TOTAL}%\`"
+            echo ""
+            echo '```text'
+            go tool cover -func=coverage.out | tail -n 1
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          awk -v cov="$TOTAL" -v min="75.0" 'BEGIN { if (cov + 0 < min + 0) { printf "Coverage %.1f%% is below minimum threshold %.1f%%\n", cov, min > "/dev/stderr"; exit 1 } }'
+      - name: Run tests (macOS / Windows)
+        if: matrix.os != 'ubuntu-latest'
+        run: go test -count=1 ./...
+
+  fuzz:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Fuzz smoke checks
+        run: |
+          set -euo pipefail
+          go test -run=^$ -fuzz=FuzzRunsPerDay -fuzztime=5s ./internal/config
+          go test -run=^$ -fuzz=FuzzCompileGlob -fuzztime=5s ./internal/config
+          go test -run=^$ -fuzz=FuzzParseResultBlock -fuzztime=5s ./internal/prcheck
+          go test -run=^$ -fuzz=FuzzTriggerWireDecoding -fuzztime=5s ./internal/gemini
+
+  examples-and-action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Build and verify CLI against examples
+        run: |
+          set -euo pipefail
+          go build -o ./bin/agent-factory ./cmd/agent-factory
+          ./bin/agent-factory validate --dir examples/basic/.agent-factory
+          ./bin/agent-factory validate --dir examples/claude-code/.agent-factory --strict
+          ./bin/agent-factory render --dir examples/claude-code/.agent-factory --format json pr-triage \
+            | jq -e '.enabled == true and .provider == "claude-action" and .model == "claude-sonnet-4-6" and (.prompt | length > 0)'
+          ./bin/agent-factory render --dir examples/claude-code/.agent-factory --all --out-dir "${RUNNER_TEMP}/rendered"
+          test -s "${RUNNER_TEMP}/rendered/issue-pickup.md"
+          test -s "${RUNNER_TEMP}/rendered/pr-triage.md"
+      - name: Exercise composite action (validate)
+        uses: ./
+        with:
+          command: validate
+          dir: examples/claude-code/.agent-factory
+          strict: "true"
+      - name: Exercise composite action (render)
+        id: render_action
+        uses: ./
+        with:
+          command: render
+          dir: examples/claude-code/.agent-factory
+          automation: pr-triage
+          provider: claude-action
+      - name: Verify composite action render outputs
+        env:
+          OUT_ENABLED: ${{ steps.render_action.outputs.enabled }}
+          OUT_MODEL: ${{ steps.render_action.outputs.model }}
+          OUT_PROVIDER: ${{ steps.render_action.outputs.provider }}
+          OUT_SHA: ${{ steps.render_action.outputs.prompt_sha256 }}
+          OUT_PROMPT: ${{ steps.render_action.outputs.prompt }}
+        run: |
+          set -euo pipefail
+          test "${OUT_ENABLED}" = "true"
+          test "${OUT_MODEL}" = "claude-sonnet-4-6"
+          test "${OUT_PROVIDER}" = "claude-action"
+          test -n "${OUT_SHA}"
+          test -n "${OUT_PROMPT}"

@@ -819,4 +819,3 @@ defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_
 		})
 	}
 }
-

@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/factory.schema.json
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: claude-repo
+  repo: owner/claude-repo
+  default_branch: main
+
+providers:
+  claude-schedule:
+    type: claude-code-schedule
+  claude-action:
+    type: claude-code-action
+    model: claude-sonnet-4-6
+
+defaults:
+  provider: claude-schedule
+
+guardrails:
+  branch_root: af/
+  frozen_paths:
+    - .agent-factory/**
+    - .github/workflows/**

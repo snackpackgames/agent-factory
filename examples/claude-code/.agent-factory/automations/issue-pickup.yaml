@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: issue-pickup
+  description: Pick up one labeled issue on Anthropic Claude Code /schedule
+
+enabled: true
+schedule: "12 2,8 * * *"
+
+prompt:
+  inline: |
+    Pick the oldest unassigned open issue labeled `ready` and implement the smallest
+    clean fix with a regression test. Open a pull request referencing the issue.
+
+objective:
+  goal: Resolve one `ready` issue cleanly with minimal diff and full test coverage.
+  done_when:
+    - Reproduction steps no longer trigger the bug.
+    - A regression test is included and passes.
+  out_of_scope:
+    - Unrelated refactors or dependency bumps.
+
+verify:
+  - name: test
+    run: go test ./...
+
+output:
+  artifacts: [issue_url]
