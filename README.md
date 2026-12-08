@@ -21,8 +21,8 @@ Declare your scheduled routines, named providers, prompt templates, run contract
 
 | Provider `type` | Where it runs | What `agent-factory` does | Required provider/factory config |
 | :--- | :--- | :--- | :--- |
-| `claude-code-schedule` | Anthropic Claude Code Cloud (`/schedule`) | `validate`, `render` (compiled prompt + `/schedule` bootstrap), `check-pr` | `type` only (optional `model`; no `environments/` or Gemini budget caps required) |
-| `claude-code-action` | GitHub Actions (`anthropics/claude-code-action@v1`) | `validate`, `render` (CLI / Action outputs: `prompt`, `model`, `enabled`), `check-pr` | `type`, optional `model` (no `environments/` or Gemini budget caps required) |
+| `claude-code-schedule` | Anthropic Claude Code Cloud (`/schedule`) | `validate`, `render` (compiled prompt + `/schedule` bootstrap + `--check`), `status`, `doctor`, `check-pr` | `type` only (optional `model`, `render_dir`; no `environments/` or Gemini budget caps required) |
+| `claude-code-action` | GitHub Actions (`anthropics/claude-code-action@v1`) | `validate`, `render` (CLI / Action outputs: `prompt`, `model`, `enabled`), `status`, `doctor`, `check-pr` | `type`, optional `model` (no `environments/` or Gemini budget caps required) |
 | `gemini-triggers` | Google Gemini API Scheduled Triggers | `validate`, `plan`, `apply`, `run`, `status`, `delete-triggers`, `check-pr` | `type`, `agent`, `environments/*.yaml`, token/timeout/failure guardrails |
 | `gemini-interactions` | Google Gemini Interactions API (background + poll) | `validate`, `exec`, `env warm`, `inspect`, `doctor`, `check-pr` | `type`, `agent`, `environments/*.yaml`, token/timeout/failure guardrails |
 
@@ -89,6 +89,10 @@ agent-factory render --dir .agent-factory --provider claude-schedule --all
 
 # Fail closed in CI if checked-in rendered prompts are missing or out of date
 agent-factory render --dir .agent-factory --provider claude-schedule --all --check
+
+# Inspect configured Claude automations and verify offline readiness (contracts, guardrails, rendered prompts)
+agent-factory status --dir .agent-factory
+agent-factory doctor --dir .agent-factory --provider claude-schedule --out-dir .agent-factory/rendered
 
 # Print the one-line bootstrap prompt to paste into Claude Code /schedule
 agent-factory render --dir .agent-factory --format bootstrap issue-pickup
@@ -289,12 +293,14 @@ A prompt hash or model that differs from the base config is a warning (skipped w
 
 ## CLI Reference
 
-### Provider-agnostic commands (offline)
+### Provider-agnostic commands
 
 | Command | Description |
 | :--- | :--- |
 | `agent-factory validate` | Offline YAML schema validation, capability & budget-cap checks, and template rendering (`--json`, `--strict`, `--provider`) |
 | `agent-factory render` | Renders compiled prompt + run contract (`--format prompt\|json\|bootstrap`, `--out`, `--all --out-dir`, `--check`, `--provider`, `--respect-enabled`) |
+| `agent-factory status` | Shows live Gemini Trigger status alongside configured Claude Code and `gemini-interactions` automations (`--provider`, `--out-dir`) |
+| `agent-factory doctor` | Verifies offline readiness for Claude Code providers (bindings, contracts, guardrails, rendered prompts via `--out-dir`) and runs live Gemini API probes (`--provider`) |
 | `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify` (`--base`, `--branch`, `--body-file`, `--markdown`, `--no-verify`) |
 
 ### Gemini API commands
@@ -306,8 +312,6 @@ A prompt hash or model that differs from the base config is a warning (skipped w
 | `agent-factory run <name>` | Fires a live Gemini Trigger immediately (`--provider`) |
 | `agent-factory exec <name>` | Executes an automation directly via Gemini Interactions API (`--provider`, `--respect-enabled`, `--environment-id`, `--fresh-environment`) |
 | `agent-factory env warm <env>` | Pre-warms a persistent Gemini sandbox environment (`--provider`, `--write-environment-id`) |
-| `agent-factory status` | Displays live Gemini Trigger states, next run timestamps, failure counts, and latest execution (`--provider`) |
-| `agent-factory doctor` | Runs diagnostic probes against Gemini credentials, triggers, and sandbox environments (`--provider`) |
 | `agent-factory inspect <id>` | Inspects a Gemini Interaction by ID (`--dir`, `--provider`, `--tail`) |
 | `agent-factory delete-triggers` | Deletes live Gemini Triggers owned by this factory (`--provider`) |
 | `agent-factory credentials <list\|create\|rotate\|delete>` | Manages write-only Gemini credentials used by the sandbox egress proxy (`--dir`, `--provider`) |
