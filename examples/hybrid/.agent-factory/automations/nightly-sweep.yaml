@@ -1,0 +1,29 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: nightly-sweep
+  description: Nightly lint and docs sweep on Gemini Triggers
+
+enabled: true
+provider: gemini-triggers
+schedule: "0 2 * * *"
+environment: default
+
+runtime:
+  max_total_tokens: 250000
+  execution_timeout_seconds: 600
+
+prompt:
+  inline: |
+    Reset /workspace/repo to origin/main, run static checks and link/doc checks,
+    and open a pull request fixing any broken docs or minor lint issues.
+
+objective:
+  goal: Keep documentation and static checks clean on main.
+  done_when:
+    - All reported doc or lint issues in scope are resolved.
+
+verify:
+  - name: vet
+    run: go vet ./...

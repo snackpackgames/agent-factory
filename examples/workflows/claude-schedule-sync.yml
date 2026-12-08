@@ -1,0 +1,40 @@
+name: Claude Schedule Prompt Sync Check
+
+# For `claude-code-schedule` automations (Anthropic Claude Code /schedule tasks
+# that fetch their prompt from `origin/main`), ensure the checked-in rendered
+# prompts under `.agent-factory/rendered/` match the compiled output of
+# `.agent-factory/` on every PR.
+
+on:
+  pull_request:
+    paths:
+      - ".agent-factory/**"
+      - ".github/workflows/claude-schedule-sync.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  check-rendered-prompts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+
+      - name: Validate factory strictly
+        uses: snackpackgames/agent-factory@main
+        with:
+          command: validate
+          dir: .agent-factory
+          strict: "true"
+
+      - name: Verify checked-in rendered prompts are up to date
+        run: |
+          set -euo pipefail
+          go install github.com/snackpackgames/agent-factory/cmd/agent-factory@latest
+          TMP_DIR="$(mktemp -d)"
+          agent-factory render --dir .agent-factory --provider claude-schedule --all --out-dir "$TMP_DIR"
+          diff -ruN .agent-factory/rendered "$TMP_DIR"

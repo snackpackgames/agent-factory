@@ -1,20 +1,41 @@
 # agent-factory
 
-**Declarative YAML-as-code infrastructure (`validate` / `plan` / `apply`) and reusable GitHub Action for autonomous coding agents on Google's Gemini API Antigravity Triggers.**
+**Declarative YAML-as-code infrastructure (`validate` / `render` / `plan` / `apply` / `exec` / `check-pr`) and reusable GitHub Action for autonomous coding agents across Claude Code and Gemini.**
 
-Think of it as a lightweight, stateless "Terraform for agents": declare your scheduled routines, sandboxes, egress allowlists, credential references, and cost guardrails in `.agent-factory/*.yaml`, review `plan` diffs on Pull Requests, and auto-reconcile on merge to `main`.
+Declare your scheduled routines, named providers, prompt templates, run contracts, and PR guardrails in `.agent-factory/*.yaml`, run each job on the provider that fits it best—Claude Code Cloud (`/schedule`), Claude Code in GitHub Actions (`anthropics/claude-code-action@v1`), Gemini Triggers, or Gemini Interactions—and verify every agent PR against guardrails read from the base branch.
 
 ---
 
 ## Why `agent-factory`?
 
-- **YAML in Git is the single source of truth** — no manual dashboard copy/paste drift.
-- **Stateless reconciliation (no `.tfstate`)** — live triggers are matched deterministically by `<factory.name>/<automation.name>`.
-- **Zero secrets in Git or sandboxes** — YAML only references logical credential IDs stored via Gemini's write-only Credentials API and injected on the wire by the sandbox egress proxy.
-- **Mandatory cost & safety guardrails** — `validate` fails closed if `max_total_tokens`, `execution_timeout_seconds`, or `max_consecutive_failures` is missing.
-- **Checkable agent PRs** — each automation can declare an objective, `verify` commands, and required artifacts. `check-pr` then enforces frozen paths and re-runs the checks on every agent PR, using guardrails read from the base branch.
-- **Reusable templates** — prompts can be inline Markdown, local files, or shared remote/local templates (`home://prompts/...`) with `{{VAR}}` substitution.
-- **Drop-in GitHub Action** — `uses: snackpackgames/agent-factory@main` posts Markdown `plan` diffs on PRs and runs `apply` on merge.
+- **YAML in Git is the single source of truth** — define prompts, schedules, models, and guardrails once instead of drifting across dashboards and workflow files.
+- **Multi-provider by design** — declare named providers under `providers:` in `factory.yaml` and route each automation to one provider or fan out across multiple providers (including hybrid Claude Code + Gemini factories).
+- **Provider-agnostic run contracts & PR checks** — every automation can declare an `objective`, `verify` commands, and required `output.artifacts`. `agent-factory check-pr` enforces `frozen_paths`, result blocks, and re-runs `verify`/`hidden_verify` from the base branch on PRs opened by *any* provider.
+- **Reusable prompt templates** — prompts can be inline Markdown, local files, or shared remote/local templates (`home://prompts/...`) with `{{VAR}}` substitution.
+- **Stateless Gemini reconciliation & safety caps** — for Gemini API providers, live triggers match deterministically by `<factory>/<automation>`, secrets stay write-only in Gemini Credentials (never in Git), and `validate` fails closed if cost/timeout guardrails are missing.
+- **Drop-in GitHub Action** — `uses: snackpackgames/agent-factory@main` validates configs, renders prompts/models for `anthropics/claude-code-action@v1`, posts Markdown `plan` diffs on PRs, reconciles Gemini triggers on merge, and runs `check-pr` on agent PRs.
+
+---
+
+## Supported Providers
+
+| Provider `type` | Where it runs | What `agent-factory` does | Required provider/factory config |
+| :--- | :--- | :--- | :--- |
+| `claude-code-schedule` | Anthropic Claude Code Cloud (`/schedule`) | `validate`, `render` (compiled prompt + `/schedule` bootstrap), `check-pr` | `type` only (optional `model`; no `environments/` or Gemini budget caps required) |
+| `claude-code-action` | GitHub Actions (`anthropics/claude-code-action@v1`) | `validate`, `render` (CLI / Action outputs: `prompt`, `model`, `enabled`), `check-pr` | `type`, optional `model` (no `environments/` or Gemini budget caps required) |
+| `gemini-triggers` | Google Gemini API Scheduled Triggers | `validate`, `plan`, `apply`, `run`, `status`, `delete-triggers`, `check-pr` | `type`, `agent`, `environments/*.yaml`, token/timeout/failure guardrails |
+| `gemini-interactions` | Google Gemini Interactions API (background + poll) | `validate`, `exec`, `env warm`, `inspect`, `doctor`, `check-pr` | `type`, `agent`, `environments/*.yaml`, token/timeout/failure guardrails |
+
+---
+
+## Examples
+
+| Example | Providers | Highlights |
+| :--- | :--- | :--- |
+| [`examples/claude-code/`](examples/claude-code/.agent-factory/) | `claude-code-schedule`, `claude-code-action` | Minimal Claude-only factory (no `environments/` or Gemini secrets), passes `validate --strict` |
+| [`examples/basic/`](examples/basic/.agent-factory/) | `gemini-triggers`, `gemini-interactions` | Gemini Triggers + Interactions fan-out, remote sandbox, egress credentials, run contract |
+| [`examples/hybrid/`](examples/hybrid/.agent-factory/) | All 4 provider types | Runs issue pickup & PR triage on Claude Code Cloud/Actions and sweeps/deep-fixit on Gemini API in one factory |
+| [`examples/workflows/`](examples/workflows/) | GitHub Actions | Drop-in workflows for Claude Code Action, `/schedule` prompt sync, Gemini GitOps, and `check-pr` |
 
 ---
 
@@ -22,11 +43,11 @@ Think of it as a lightweight, stateless "Terraform for agents": declare your sch
 
 ```text
 .agent-factory/
-├── factory.yaml                 # Factory name, named providers, defaults, template registries, credential refs
-├── environments/
-│   └── default.yaml             # Remote Linux sandbox sources, env vars, egress allowlist
+├── factory.yaml                 # Factory name, named providers, defaults, template registries, guardrails
+├── environments/                # Gemini remote sandbox specs (optional for Claude-only factories)
+│   └── default.yaml
 └── automations/
-    └── nightly-triage.yaml      # Cron schedule, provider(s), enabled flag, model/token budget, prompt
+    └── issue-pickup.yaml        # Schedule, provider(s), enabled flag, prompt, objective, verify, output
 ```
 
 JSON Schemas for editor autocomplete live in [`schemas/`](schemas/):
@@ -54,122 +75,138 @@ go build -o agent-factory ./cmd/agent-factory
 
 ## Quickstart
 
-### 1. Store a write-only GitHub PAT in Gemini Credentials
+### Path A: Claude Code (`claude-code-schedule` & `claude-code-action`)
 
-Create a fine-grained GitHub PAT scoped to your repository (`Contents`, `Issues`, `Pull requests` read/write), then store it once:
+No Gemini API key or `environments/` directory is needed. See [`examples/claude-code/`](examples/claude-code/.agent-factory/).
+
+```bash
+# Offline schema, template, and run-contract validation
+agent-factory validate --dir .agent-factory --strict
+
+# Render compiled prompts (with run contracts) to check into main for Claude Code /schedule
+agent-factory render --dir .agent-factory --provider claude-schedule --all --out-dir .agent-factory/rendered
+
+# Print the one-line bootstrap prompt to paste into Claude Code /schedule
+agent-factory render --dir .agent-factory --format bootstrap issue-pickup
+
+# Render machine-readable JSON (prompt, model, enabled) for CI / claude-code-action
+agent-factory render --dir .agent-factory --format json pr-triage
+```
+
+### Path B: Gemini API (`gemini-triggers` & `gemini-interactions`)
+
+See [`examples/basic/`](examples/basic/.agent-factory/).
+
+1. Store a write-only GitHub PAT in Gemini Credentials (fine-grained PAT scoped to `Contents`, `Issues`, `Pull requests` R/W):
 
 ```bash
 export GEMINI_API_KEY="your-ai-studio-api-key"
 export GITHUB_TOKEN="github_pat_..."
 
 agent-factory credentials create --id github-my-project-pat
-```
 
-To rotate later without touching any YAML or trigger:
-```bash
-export GITHUB_TOKEN="github_pat_new..."
+# Rotate later without touching any YAML or trigger:
 agent-factory credentials rotate --id github-my-project-pat
 ```
 
-### 2. Validate, Plan, and Apply
+2. Validate, plan, reconcile, and run:
 
 ```bash
 # Offline schema, budget-cap, and template check
 agent-factory validate --dir .agent-factory
 
-# Preview exact create/update/pause/orphan diff against Gemini API
+# Preview exact create/update/pause/orphan diff against Gemini Triggers
 agent-factory plan --dir .agent-factory
 
 # Reconcile live triggers to match Git (pass --prune to delete removed triggers)
 agent-factory apply --dir .agent-factory
 
-# Smoke-test a single automation immediately & inspect live status
+# Fire a live trigger immediately or execute directly via Gemini Interactions
 agent-factory run nightly-triage --dir .agent-factory
+agent-factory exec backlog-fixit --dir .agent-factory
 agent-factory status --dir .agent-factory
 ```
 
+### Path C: Hybrid Factory (Claude Code + Gemini API Together)
+
+Declare both ecosystems under `providers:` in one `factory.yaml` (see [`examples/hybrid/`](examples/hybrid/.agent-factory/)):
+
+```yaml
+# .agent-factory/factory.yaml
+providers:
+  claude-schedule:
+    type: claude-code-schedule
+  claude-action:
+    type: claude-code-action
+    model: claude-sonnet-4-6
+  gemini-triggers:
+    type: gemini-triggers
+    agent: antigravity-preview-09-2026
+    model: gemini-3.5-flash-lite
+  gemini-interactions:
+    type: gemini-interactions
+    agent: antigravity-preview-09-2026
+    model: gemini-3.8-flash
+    # api_key_env: GEMINI_ALT_API_KEY   # optional per-provider env var override
+    # base_url: https://...             # optional per-provider API base URL override
+
+defaults:
+  provider: gemini-triggers             # or providers: [gemini-triggers, gemini-interactions]
+```
+
+Bind each automation to a single `provider:` or fan out across `providers: [...]`:
+
+```yaml
+# automations/issue-pickup.yaml
+provider: claude-schedule               # rendered via `render`, verified by `check-pr`
+
+# automations/deep-fixit.yaml
+provider: gemini-interactions           # executed via `exec` (up to 3600s timeout)
+
+# automations/backlog-fixit.yaml
+providers: [gemini-triggers, gemini-interactions]
+```
+
+CLI commands route automatically (`plan`/`apply`/`run`/`status`/`delete-triggers` act on `gemini-triggers` providers and skip non-trigger bindings; `exec` targets `gemini-interactions`; `render` compiles prompts for Claude Code or inspection), and accept `--provider <name>` to filter or select a specific provider. Legacy singular `provider:` remains backwards-compatible in `agent-factory/v1` as an implicit `default` provider.
+
 Override a remote template registry with a local directory while developing templates:
+
 ```bash
 agent-factory validate --dir .agent-factory --template-dir home=../home/templates/antigravity-triggers
 ```
 
 ---
 
-## Multiple Named Providers
-
-`factory.yaml` supports multiple named providers under `providers:` (keyed by name), and each automation can bind to a single `provider:` or fan out across `providers: [...]` (inheriting `defaults.provider` or `defaults.providers` when omitted). The legacy singular `provider:` block remains supported in `agent-factory/v1` as an implicit `default` provider.
-
-Supported provider types:
-- `gemini-triggers`: Declarative scheduled triggers on Gemini API (`plan`, `apply`, `run`, `status`, `delete-triggers`).
-- `gemini-interactions`: Direct background Gemini Interactions runner (`exec`, `env warm`, `inspect`).
-- `claude-code-schedule`: Externally scheduled Claude Code `/schedule` cloud tasks (no remote API; use `render` for checked-in prompts + bootstrap snippet, and `check-pr` to verify PRs).
-- `claude-code-action`: GitHub Actions workflows using `anthropics/claude-code-action@v1` (use `render` / Action `command: render` for compiled prompt, model, and `enabled` outputs, and `check-pr` to verify PRs).
-
-```yaml
-# factory.yaml
-providers:
-  triggers:
-    type: gemini-triggers
-    agent: antigravity-preview-09-2026
-    model: gemini-3.5-flash-lite        # optional per-provider default model
-  interactions:
-    type: gemini-interactions
-    agent: antigravity-preview-09-2026
-    api_key_env: GEMINI_API_KEY         # optional env var override (default: GEMINI_API_KEY)
-    # base_url: https://...             # optional API base URL override
-  claude-schedule:
-    type: claude-code-schedule          # no agent, environments/, or Gemini token caps required
-  claude-action:
-    type: claude-code-action
-    model: claude-sonnet-4-6
-
-defaults:
-  provider: triggers                    # or providers: [triggers, interactions]
-```
-
-Bind individual automations to one or more providers:
-
-```yaml
-# automations/backlog-fixit.yaml
-providers: [triggers, interactions]     # or provider: claude-schedule
-```
-
-CLI commands route automatically to each automation's bound provider(s) (`plan`, `apply`, `run`, `status`, and `delete-triggers` operate on `gemini-triggers`; `exec` operates on `gemini-interactions`; `render` compiles prompts + run contracts for Claude Code or local inspection), and accept `--provider <name>` to filter or target a specific provider.
-
-For `claude-code-action` workflows in GitHub Actions:
-
-```yaml
-- id: af
-  uses: snackpackgames/agent-factory@main
-  with:
-    command: render
-    automation: pr-triage
-    provider: claude-action
-- if: steps.af.outputs.enabled == 'true'
-  uses: anthropics/claude-code-action@v1
-  with:
-    claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-    prompt: ${{ steps.af.outputs.prompt }}
-    claude_args: --model ${{ steps.af.outputs.model }}
-```
-
----
-
 ## GitHub Actions GitOps
 
-Copy [`examples/workflows/agent-factory.yml`](examples/workflows/agent-factory.yml) into `.github/workflows/agent-factory.yml` and add `GEMINI_API_KEY` to your repository secrets:
+Drop-in workflows live in [`examples/workflows/`](examples/workflows/):
 
-- **PR touching `.agent-factory/**`:** runs `validate` and posts a live `plan` diff table as a PR comment.
-- **Push to `main` touching `.agent-factory/**`:** runs `apply` automatically.
-- **Manual dispatch:** run `validate`, `plan`, `apply`, `status`, or `run <automation>` on demand.
+- **Claude Code Action** ([`claude-code-action.yml`](examples/workflows/claude-code-action.yml)): uses `command: render` to compile the prompt, model, and `enabled` flag, then passes them directly into `anthropics/claude-code-action@v1`:
 
-To check the PRs your agents open, also copy [`examples/workflows/agent-pr-check.yml`](examples/workflows/agent-pr-check.yml). It runs `check-pr` on `af/*` branches and comments the result on the PR (see below).
+  ```yaml
+  - id: af
+    uses: snackpackgames/agent-factory@main
+    with:
+      command: render
+      automation: pr-triage
+      provider: claude-action
+  - if: steps.af.outputs.enabled == 'true'
+    uses: anthropics/claude-code-action@v1
+    with:
+      claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+      prompt: ${{ steps.af.outputs.prompt }}
+      claude_args: --model ${{ steps.af.outputs.model }}
+  ```
+
+- **Claude `/schedule` Prompt Sync** ([`claude-schedule-sync.yml`](examples/workflows/claude-schedule-sync.yml)): validates `.agent-factory/` strictly on PRs and verifies checked-in rendered prompts under `.agent-factory/rendered/` match the compiled output.
+- **Gemini Triggers GitOps** ([`agent-factory.yml`](examples/workflows/agent-factory.yml)): posts Markdown `plan` diffs on PRs, runs `apply` on merge to `main`, and supports manual dispatch (`validate`, `plan`, `apply`, `status`, `run`).
+- **Agent PR Guardrails** ([`agent-pr-check.yml`](examples/workflows/agent-pr-check.yml)): provider-agnostic—runs `check-pr` on `af/*` PRs opened by Claude Code or Gemini and comments the verdict on the PR.
 
 ---
 
 ## Run Contracts & Agent PR Checks
 
-Agents can produce a lot of plausible-looking work, so an agent PR needs checks it can't argue with. These checks are opt-in per automation.
+Agents can produce plausible-looking work that misses a constraint, so agent PRs need checks they can't argue with. Contracts are opt-in per automation and work identically across Claude Code and Gemini providers.
 
 ### Declaring what "done" means
 
@@ -189,10 +226,10 @@ output:
   artifacts: [issue_url]     # e.g. build_url, playtest_video for game builds
 ```
 
-When an automation declares `objective`, `verify`, or `output`, `validate` appends a **run contract** to its prompt. The contract contains:
-- the goal and the done criteria;
+When an automation declares `objective`, `verify`, or `output`, `validate` and `render` append a **run contract** to its prompt containing:
+- the goal and done criteria;
 - the commands to run before opening a PR;
-- the branch prefix (`af/<automation>/`) and the frozen paths;
+- the branch prefix (`af/<automation>/`) and frozen paths;
 - a JSON **result block** that the PR description must end with:
 
 ```
@@ -204,7 +241,7 @@ When an automation declares `objective`, `verify`, or `output`, `validate` appen
 -->
 ```
 
-The block records which automation, prompt version, and model produced the PR. Automations that don't declare these fields keep their prompts unchanged, so upgrading doesn't cause `apply` to replace any live triggers.
+The block records which automation, prompt version, and model produced the PR. Automations that don't declare these fields keep their prompts unchanged, so upgrading doesn't cause `apply` to replace live triggers.
 
 In `agent-factory/v1`, a missing `objective` or `verify` is a **warning**. `validate --strict` (or the Action's `strict: "true"`) treats warnings as errors, and v2 will require both fields.
 
@@ -218,14 +255,14 @@ guardrails:
   hidden_verify:                    # re-run on every agent PR, never shown to the agent
     - name: smoke
       run: ./verify/smoke.sh
-  max_daily_tokens: 2000000         # validate fails if worst-case daily spend exceeds this
+  max_daily_tokens: 2000000         # validate fails if worst-case Gemini daily spend exceeds this
 ```
 
-If the repo has its own branch conventions (e.g. `feature/` or `fix/`), set `branch_root: ""`. The contract then tells the agent to follow those conventions, and `check-pr` identifies agent PRs by their result block alone, so a PR without one is never treated as an agent PR. Drop the example workflow's `startsWith(github.head_ref, 'af/')` filter in that case.
+If the repo has its own branch conventions (e.g. `feature/` or `fix/`), set `branch_root: ""`. The contract then defers to repo conventions, and `check-pr` identifies agent PRs by their result block alone. Drop the example workflow's `startsWith(github.head_ref, 'af/')` filter in that case.
 
 `validate` and `plan` also report:
-- the **worst-case daily token spend**: runs/day × `max_total_tokens` over enabled automations;
-- a warning when two enabled automations share a **persistent** environment, since they can see each other's files and caches.
+- the **worst-case daily token spend** across enabled Gemini automations;
+- a warning when two enabled automations share a **persistent** sandbox environment.
 
 ### `agent-factory check-pr`
 
@@ -233,14 +270,14 @@ If the repo has its own branch conventions (e.g. `feature/` or `fix/`), set `bra
 agent-factory check-pr --base origin/main --branch af/backlog-fixit/issue-7 --body-file pr.md
 ```
 
-`check-pr` loads `.agent-factory/` from the **base** ref, in a temporary git worktree, so a PR that edits its own `verify` commands or guardrails is still judged by the base branch's version. It fails when the PR:
+`check-pr` loads `.agent-factory/` from the **base** ref in a temporary git worktree, so a PR that edits its own `verify` commands or guardrails is still judged by the base branch's version. It fails when the PR:
 - touches a frozen path;
 - has a missing or invalid result block, when the automation declares a contract;
 - has a `done_when` criterion that is unreported or not met;
 - is missing a required artifact;
 - has a `verify` or `hidden_verify` command that exits non-zero, including ones the agent self-reported as failing.
 
-A prompt hash or model that differs from the base config is a warning, since the prompt may have changed since the run. PRs that aren't on an agent branch and have no result block are skipped.
+A prompt hash or model that differs from the base config is a warning (skipped when `model` is unpinned, as in `claude-code-schedule`). PRs that aren't on an agent branch and have no result block are skipped.
 
 > `hidden_verify` commands run from the PR's checkout. Keep any scripts they call under `frozen_paths`, as `verify/**` is above, or the PR could edit the script.
 
@@ -248,19 +285,34 @@ A prompt hash or model that differs from the base config is a warning, since the
 
 ## CLI Reference
 
+### Provider-agnostic commands (offline)
+
 | Command | Description |
 | :--- | :--- |
-| `agent-factory validate` | Offline YAML schema validation, budget-cap check, and template rendering (`--json`, `--strict`, `--provider`) |
+| `agent-factory validate` | Offline YAML schema validation, capability & budget-cap checks, and template rendering (`--json`, `--strict`, `--provider`) |
 | `agent-factory render` | Renders compiled prompt + run contract (`--format prompt\|json\|bootstrap`, `--out`, `--all --out-dir`, `--provider`, `--respect-enabled`) |
 | `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify` (`--base`, `--branch`, `--body-file`, `--markdown`, `--no-verify`) |
-| `agent-factory plan` | Diffs `.agent-factory/` against live Gemini Triggers and verifies declared credentials exist (`--markdown`, `--detailed-exitcode`, `--prune`, `--provider`) |
-| `agent-factory apply` | Reconciles live triggers (`POST` / `PATCH`, pauses `enabled: false`, optionally `--prune` orphans, `--provider`) |
-| `agent-factory run <name>` | Fires a live trigger immediately (`POST /v1beta/triggers/{id}/executions`, `--provider`) |
-| `agent-factory exec <name>` | Executes an automation directly via Gemini Interactions API (`--provider`, `--respect-enabled`, `--environment-id`) |
-| `agent-factory status` | Displays live trigger states, next run timestamps, failure counts, and latest execution (`--provider`) |
-| `agent-factory credentials <list\|create\|rotate\|delete>` | Manages server-side write-only credentials used by the sandbox egress proxy (`--dir`, `--provider`) |
+
+### Gemini API commands
+
+| Command | Description |
+| :--- | :--- |
+| `agent-factory plan` | Diffs `gemini-triggers` bindings against live Gemini Triggers and verifies declared credentials (`--markdown`, `--detailed-exitcode`, `--prune`, `--provider`) |
+| `agent-factory apply` | Reconciles live Gemini Triggers (`POST` / `PATCH` / replace, `--prune`, `--provider`) |
+| `agent-factory run <name>` | Fires a live Gemini Trigger immediately (`--provider`) |
+| `agent-factory exec <name>` | Executes an automation directly via Gemini Interactions API (`--provider`, `--respect-enabled`, `--environment-id`, `--fresh-environment`) |
+| `agent-factory env warm <env>` | Pre-warms a persistent Gemini sandbox environment (`--provider`, `--write-environment-id`) |
+| `agent-factory status` | Displays live Gemini Trigger states, next run timestamps, failure counts, and latest execution (`--provider`) |
+| `agent-factory doctor` | Runs diagnostic probes against Gemini credentials, triggers, and sandbox environments (`--provider`) |
+| `agent-factory inspect <id>` | Inspects a Gemini Interaction by ID (`--dir`, `--provider`, `--tail`) |
+| `agent-factory delete-triggers` | Deletes live Gemini Triggers owned by this factory (`--provider`) |
+| `agent-factory credentials <list\|create\|rotate\|delete>` | Manages write-only Gemini credentials used by the sandbox egress proxy (`--dir`, `--provider`) |
 
 ---
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md) for development setup, CI gates, PR template, and default PR metadata conventions.
 
 ## License
 

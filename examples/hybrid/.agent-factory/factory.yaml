@@ -1,0 +1,44 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/factory.schema.json
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: hybrid-app
+  repo: owner/hybrid-app
+  default_branch: main
+
+# Mix Claude Code Cloud, Claude Code GitHub Actions, and Gemini API providers
+# in a single factory. Each automation declares which provider(s) it runs on.
+providers:
+  claude-schedule:
+    type: claude-code-schedule
+  claude-action:
+    type: claude-code-action
+    model: claude-sonnet-4-6
+  gemini-triggers:
+    type: gemini-triggers
+    agent: antigravity-preview-09-2026
+    model: gemini-3.5-flash-lite
+  gemini-interactions:
+    type: gemini-interactions
+    agent: antigravity-preview-09-2026
+    model: gemini-3.8-flash
+
+defaults:
+  provider: gemini-triggers
+  time_zone: America/Los_Angeles
+  max_total_tokens: 400000
+  execution_timeout_seconds: 600
+  max_consecutive_failures: 3
+  environment: default
+
+credentials:
+  - id: github-hybrid-pat
+    type: bearer_token
+    description: Fine-grained GitHub PAT used by Gemini sandboxes (Contents, Issues, PRs R/W)
+
+guardrails:
+  branch_root: af/
+  frozen_paths:
+    - .agent-factory/**
+    - .github/workflows/**
+  max_daily_tokens: 2000000
