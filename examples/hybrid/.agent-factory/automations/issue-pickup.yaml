@@ -1,0 +1,31 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: issue-pickup
+  description: Pick up one labeled issue via Claude Code Cloud (/schedule)
+
+enabled: true
+provider: claude-schedule
+schedule: "12 2,8 * * *"
+
+prompt:
+  inline: |
+    Pick the oldest unassigned open issue labeled `ready-for-agent`, implement the
+    smallest clean fix with a regression test, and open a pull request referencing
+    the issue.
+
+objective:
+  goal: Resolve one `ready-for-agent` issue with minimal diff and full test coverage.
+  done_when:
+    - Reproduction steps no longer reproduce the issue.
+    - A regression test is included and passes.
+  out_of_scope:
+    - Dependency upgrades or unrelated refactors.
+
+verify:
+  - name: test
+    run: go test ./...
+
+output:
+  artifacts: [issue_url]

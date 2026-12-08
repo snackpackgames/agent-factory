@@ -1,0 +1,35 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: deep-fixit
+  description: Longer-running fixit job via Gemini Interactions (30-min timeout)
+
+enabled: true
+provider: gemini-interactions
+schedule: "0 4 * * 1-5"
+environment: default
+
+runtime:
+  max_total_tokens: 400000
+  max_cumulative_tokens: 1500000
+  execution_timeout_seconds: 1800
+
+prompt:
+  inline: |
+    Reset /workspace/repo to origin/main. Pick the oldest open issue labeled
+    `agent-deep-fixit`, reproduce it, implement the fix with unit and integration
+    tests, and open a pull request linking the issue.
+
+objective:
+  goal: Resolve one multi-file `agent-deep-fixit` issue with full verification.
+  done_when:
+    - The issue is fixed with regression tests passing.
+    - All verify commands exit 0.
+
+verify:
+  - name: test
+    run: go test -race ./...
+
+output:
+  artifacts: [issue_url]

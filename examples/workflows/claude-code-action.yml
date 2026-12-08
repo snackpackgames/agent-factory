@@ -1,0 +1,47 @@
+name: Claude Code Automation
+
+# Runs a `claude-code-action` automation using `agent-factory` to compile the
+# prompt + run contract, resolve the model, and check `enabled`, then hands off
+# directly to `anthropics/claude-code-action@v1`.
+
+on:
+  schedule:
+    - cron: "30 2,17 * * *"
+  workflow_dispatch:
+    inputs:
+      automation:
+        description: "Automation name to run"
+        type: string
+        default: "pr-triage"
+      provider:
+        description: "Provider name declared in factory.yaml"
+        type: string
+        default: "claude-action"
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Render prompt and contract
+        id: af
+        uses: snackpackgames/agent-factory@main
+        with:
+          command: render
+          dir: .agent-factory
+          automation: ${{ inputs.automation || 'pr-triage' }}
+          provider: ${{ inputs.provider || 'claude-action' }}
+
+      - name: Run Claude Code
+        if: steps.af.outputs.enabled == 'true'
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: ${{ steps.af.outputs.prompt }}
+          claude_args: ${{ steps.af.outputs.model != '' && format('--model {0}', steps.af.outputs.model) || '' }}

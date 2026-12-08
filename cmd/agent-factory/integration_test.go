@@ -559,6 +559,103 @@ func TestIntegrationExamplesClaudeCodeLifecycle(t *testing.T) {
 	}
 }
 
+// TestIntegrationExamplesHybridLifecycle exercises examples/hybrid/.agent-factory,
+// which mixes Claude Code Cloud, Claude Code Actions, Gemini Triggers, and Gemini
+// Interactions in a single factory.
+func TestIntegrationExamplesHybridLifecycle(t *testing.T) {
+	exampleDir := filepath.Join("..", "..", "examples", "hybrid", ".agent-factory")
+	mock := newMockGeminiServer("hybrid-gemini-key")
+	srv := httptest.NewServer(mock)
+	defer srv.Close()
+
+	t.Setenv("GEMINI_API_KEY", "hybrid-gemini-key")
+	t.Setenv("GEMINI_API_BASE_URL", srv.URL+"/v1beta")
+	t.Setenv("GITHUB_TOKEN", "ghp_hybrid_token")
+
+	// 1. validate --strict passes with all 4 providers and accurate Gemini daily spend (250k + 400k = 650k).
+	valOut, err := captureStdout(t, func() error {
+		return runValidate([]string{"--dir", exampleDir, "--strict"})
+	})
+	if err != nil {
+		t.Fatalf("hybrid validate --strict failed: %v\n%s", err, valOut)
+	}
+	for _, want := range []string{
+		"Valid factory: hybrid-app (4 provider(s)",
+		"type=claude-code-schedule",
+		"type=claude-code-action",
+		"type=gemini-triggers",
+		"type=gemini-interactions",
+		"Worst-case spend: 650000 tokens/day",
+	} {
+		if !strings.Contains(valOut, want) {
+			t.Errorf("validate output missing %q:\n%s", want, valOut)
+		}
+	}
+
+	// 2. Provision Gemini credential and reconcile: ONLY nightly-sweep (gemini-triggers) is created.
+	if _, err := captureStdout(t, func() error {
+		return runCredentials([]string{"create", "--id", "github-hybrid-pat"})
+	}); err != nil {
+		t.Fatalf("credentials create: %v", err)
+	}
+	applyOut, err := captureStdout(t, func() error {
+		return runApply([]string{"--dir", exampleDir})
+	})
+	if err != nil {
+		t.Fatalf("hybrid apply failed: %v\n%s", err, applyOut)
+	}
+	if !strings.Contains(applyOut, "+ created hybrid-app/nightly-sweep") || !strings.Contains(applyOut, "3 automation binding(s) use non-trigger providers") {
+		t.Errorf("unexpected hybrid apply output:\n%s", applyOut)
+	}
+	mock.mu.Lock()
+	trigCount := len(mock.triggers)
+	mock.mu.Unlock()
+	if trigCount != 1 {
+		t.Fatalf("expected exactly 1 Gemini trigger created for hybrid factory, got %d", trigCount)
+	}
+
+	// Re-plan is idempotent (exit 0).
+	if replanOut, err := captureStdout(t, func() error {
+		return runPlan([]string{"--dir", exampleDir, "--detailed-exitcode"})
+	}); err != nil {
+		t.Fatalf("expected idempotent zero-drift replan, err=%v\n%s", err, replanOut)
+	}
+
+	// 3. exec routes deep-fixit to gemini-interactions and rejects Claude issue-pickup.
+	execOut, err := captureStdout(t, func() error {
+		return runExec([]string{"--dir", exampleDir, "--poll-interval", "5ms", "deep-fixit"})
+	})
+	if err != nil || !strings.Contains(execOut, "provider=gemini-interactions") || !strings.Contains(execOut, "status:         completed") {
+		t.Fatalf("hybrid exec deep-fixit failed: err=%v\n%s", err, execOut)
+	}
+	if _, err := captureStdout(t, func() error {
+		return runExec([]string{"--dir", exampleDir, "issue-pickup"})
+	}); err == nil || !strings.Contains(err.Error(), "agent-factory render") {
+		t.Fatalf("expected render hint for Claude issue-pickup exec, got: %v", err)
+	}
+
+	// 4. render compiles both Claude automations cleanly.
+	bootOut, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", exampleDir, "--format", "bootstrap", "issue-pickup"})
+	})
+	if err != nil || !strings.Contains(bootOut, "git show origin/main:.agent-factory/rendered/issue-pickup.md") {
+		t.Fatalf("hybrid render bootstrap failed: err=%v\n%s", err, bootOut)
+	}
+	jsonOut, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", exampleDir, "--format", "json", "pr-triage"})
+	})
+	if err != nil {
+		t.Fatalf("hybrid render json failed: %v", err)
+	}
+	var payload renderedPayload
+	if err := json.Unmarshal([]byte(jsonOut), &payload); err != nil {
+		t.Fatalf("unmarshal hybrid render json: %v", err)
+	}
+	if payload.Provider != "claude-action" || payload.ProviderType != config.ProviderTypeClaudeCodeAction || payload.Model != "claude-sonnet-4-6" {
+		t.Errorf("unexpected hybrid render json payload: %+v", payload)
+	}
+}
+
 // TestIntegrationMultiAccountProviderIsolation verifies two named gemini-triggers
 // providers pointing to completely separate mock API servers and API keys.
 func TestIntegrationMultiAccountProviderIsolation(t *testing.T) {

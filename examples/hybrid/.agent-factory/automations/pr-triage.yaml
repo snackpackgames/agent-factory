@@ -1,0 +1,24 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: pr-triage
+  description: Triage open pull requests via anthropics/claude-code-action@v1
+
+enabled: true
+provider: claude-action
+schedule: "30 2,17 * * *"
+
+prompt:
+  inline: |
+    Review open pull requests missing a triage label, summarize risk and test
+    coverage, and apply appropriate labels without modifying code.
+
+objective:
+  goal: Ensure open PRs receive timely risk summaries and triage labels.
+  done_when:
+    - Every untriaged open PR has been reviewed and labeled, or none remain.
+
+verify:
+  - name: sanity
+    run: "true"

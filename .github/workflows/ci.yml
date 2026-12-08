@@ -102,8 +102,11 @@ jobs:
           go build -o ./bin/agent-factory ./cmd/agent-factory
           ./bin/agent-factory validate --dir examples/basic/.agent-factory
           ./bin/agent-factory validate --dir examples/claude-code/.agent-factory --strict
+          ./bin/agent-factory validate --dir examples/hybrid/.agent-factory --strict
           ./bin/agent-factory render --dir examples/claude-code/.agent-factory --format json pr-triage \
             | jq -e '.enabled == true and .provider == "claude-action" and .model == "claude-sonnet-4-6" and (.prompt | length > 0)'
+          ./bin/agent-factory render --dir examples/hybrid/.agent-factory --format json issue-pickup \
+            | jq -e '.enabled == true and .provider == "claude-schedule" and .provider_type == "claude-code-schedule" and (.prompt | length > 0)'
           ./bin/agent-factory render --dir examples/claude-code/.agent-factory --all --out-dir "${RUNNER_TEMP}/rendered"
           test -s "${RUNNER_TEMP}/rendered/issue-pickup.md"
           test -s "${RUNNER_TEMP}/rendered/pr-triage.md"
