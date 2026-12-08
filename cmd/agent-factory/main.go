@@ -248,6 +248,9 @@ func runValidate(args []string) error {
 		if pCfg.BaseURL != "" {
 			extras += fmt.Sprintf(" base_url=%s", pCfg.BaseURL)
 		}
+		if pCfg.RenderDir != "" {
+			extras += fmt.Sprintf(" render_dir=%s", pCfg.RenderDir)
+		}
 		fmt.Printf("  provider %-16s type=%s%s\n", pName, pCfg.Type, extras)
 	}
 	for _, a := range loaded.Automations {

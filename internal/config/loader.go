@@ -217,6 +217,18 @@ func validateProviderConfig(field string, p ProviderConfig) error {
 			return fmt.Errorf("%s.base_url %q must start with http:// or https://", field, base)
 		}
 	}
+	if rd := strings.TrimSpace(p.RenderDir); rd != "" {
+		if !caps.SupportsRenderDir {
+			return fmt.Errorf("%s.render_dir is not supported for provider type %q", field, p.Type)
+		}
+		if filepath.IsAbs(rd) || strings.HasPrefix(rd, "/") || strings.HasPrefix(rd, `\`) {
+			return fmt.Errorf("%s.render_dir %q must be a repo-relative path", field, rd)
+		}
+		cleaned := filepath.ToSlash(filepath.Clean(rd))
+		if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+			return fmt.Errorf("%s.render_dir %q must stay within the repository root", field, rd)
+		}
+	}
 	return nil
 }
 

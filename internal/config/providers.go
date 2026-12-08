@@ -32,6 +32,7 @@ type ProviderCapabilities struct {
 	MaxTimeoutSeconds int    // max execution_timeout_seconds when set (0 = no provider-specific cap)
 	CountsInDailyCap  bool   // counts toward WorstCaseDailyTokens when max_total_tokens > 0
 	SupportsAPIKeyEnv bool   // supports provider.api_key_env and provider.base_url
+	SupportsRenderDir bool   // supports provider.render_dir for checked-in rendered prompts
 	DefaultAPIKeyEnv  string // default API key environment variable name
 }
 
@@ -70,6 +71,7 @@ var providerCapabilities = map[ProviderType]ProviderCapabilities{
 		MaxTimeoutSeconds: 0,
 		CountsInDailyCap:  false,
 		SupportsAPIKeyEnv: false,
+		SupportsRenderDir: true,
 	},
 	ProviderTypeClaudeCodeAction: {
 		ReconcileTriggers: false,

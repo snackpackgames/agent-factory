@@ -51,6 +51,7 @@ type ProviderConfig struct {
 	Model     string       `yaml:"model,omitempty" json:"model,omitempty"`             // optional provider-level default model
 	APIKeyEnv string       `yaml:"api_key_env,omitempty" json:"api_key_env,omitempty"` // optional env var name (Gemini default: GEMINI_API_KEY)
 	BaseURL   string       `yaml:"base_url,omitempty" json:"base_url,omitempty"`       // optional API base URL override (Gemini)
+	RenderDir string       `yaml:"render_dir,omitempty" json:"render_dir,omitempty"`   // optional repo-relative dir for checked-in rendered prompts (claude-code-schedule)
 }
 
 type DefaultsConfig struct {

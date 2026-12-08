@@ -9,6 +9,7 @@ metadata:
 providers:
   claude-schedule:
     type: claude-code-schedule
+    render_dir: .agent-factory/rendered
   claude-action:
     type: claude-code-action
     model: claude-sonnet-4-6
