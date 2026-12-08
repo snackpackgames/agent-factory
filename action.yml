@@ -49,6 +49,14 @@ inputs:
     description: "Treat validate warnings (e.g. missing objective/verify) as errors"
     required: false
     default: "false"
+  check:
+    description: "For render: verify checked-in rendered prompts match compiled output and fail on drift"
+    required: false
+    default: "false"
+  out_dir:
+    description: "For render: output directory for rendered prompts (overrides provider.render_dir / .agent-factory/rendered)"
+    required: false
+    default: ""
   base_ref:
     description: "Base ref/SHA for check-pr (defaults to the pull_request event's base SHA). Requires actions/checkout with fetch-depth: 0"
     required: false
@@ -138,6 +146,8 @@ runs:
         INPUT_RESPECT_ENABLED: ${{ inputs.respect_enabled }}
         INPUT_PRUNE: ${{ inputs.prune }}
         INPUT_STRICT: ${{ inputs.strict }}
+        INPUT_CHECK: ${{ inputs.check }}
+        INPUT_OUT_DIR: ${{ inputs.out_dir }}
         INPUT_BASE_REF: ${{ inputs.base_ref }}
         INPUT_VERIFY: ${{ inputs.verify }}
       run: |
@@ -185,22 +195,40 @@ runs:
             run_af validate "${VAL_EXTRA[@]}" || RC=$?
             ;;
           render)
-            if [ -z "${INPUT_AUTOMATION}" ]; then
-              echo "Error: inputs.automation is required when command=render" >&2
-              exit 2
-            fi
-            RENDER_JSON="$(run_af render --format json "${INPUT_AUTOMATION}")" || RC=$?
-            if [ "${RC}" -eq 0 ]; then
-              DELIM="EOF_PROMPT_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
-              {
-                echo "enabled=$(jq -r '.enabled' <<< "$RENDER_JSON")"
-                echo "model=$(jq -r '.model // ""' <<< "$RENDER_JSON")"
-                echo "provider=$(jq -r '.provider // ""' <<< "$RENDER_JSON")"
-                echo "prompt_sha256=$(jq -r '.prompt_sha256 // ""' <<< "$RENDER_JSON")"
-                echo "prompt<<${DELIM}"
-                jq -r '.prompt' <<< "$RENDER_JSON"
-                echo "${DELIM}"
-              } >> "$GITHUB_OUTPUT"
+            if [ "${INPUT_CHECK}" = "true" ]; then
+              RENDER_EXTRA=(--check)
+              if [ -n "${INPUT_OUT_DIR}" ]; then
+                RENDER_EXTRA+=(--out-dir "${INPUT_OUT_DIR}")
+              fi
+              if [ -n "${INPUT_AUTOMATION}" ]; then
+                RENDER_EXTRA+=("${INPUT_AUTOMATION}")
+              else
+                RENDER_EXTRA+=(--all)
+              fi
+              run_af render "${RENDER_EXTRA[@]}" || RC=$?
+            else
+              if [ -z "${INPUT_AUTOMATION}" ]; then
+                echo "Error: inputs.automation is required when command=render (unless check=true)" >&2
+                exit 2
+              fi
+              RENDER_EXTRA=(--format json)
+              if [ -n "${INPUT_OUT_DIR}" ]; then
+                RENDER_EXTRA+=(--out-dir "${INPUT_OUT_DIR}")
+              fi
+              RENDER_EXTRA+=("${INPUT_AUTOMATION}")
+              RENDER_JSON="$(run_af render "${RENDER_EXTRA[@]}")" || RC=$?
+              if [ "${RC}" -eq 0 ]; then
+                DELIM="EOF_PROMPT_$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')"
+                {
+                  echo "enabled=$(jq -r '.enabled' <<< "$RENDER_JSON")"
+                  echo "model=$(jq -r '.model // ""' <<< "$RENDER_JSON")"
+                  echo "provider=$(jq -r '.provider // ""' <<< "$RENDER_JSON")"
+                  echo "prompt_sha256=$(jq -r '.prompt_sha256 // ""' <<< "$RENDER_JSON")"
+                  echo "prompt<<${DELIM}"
+                  jq -r '.prompt' <<< "$RENDER_JSON"
+                  echo "${DELIM}"
+                } >> "$GITHUB_OUTPUT"
+              fi
             fi
             ;;
           check-pr)

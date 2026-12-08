@@ -562,6 +562,7 @@ metadata:
 providers:
   claude-schedule:
     type: claude-code-schedule
+    render_dir: documentation/agents
   claude-action:
     type: claude-code-action
     model: claude-sonnet-4-6
@@ -601,6 +602,9 @@ prompt:
 	}
 	if len(loaded.Environments) != 0 {
 		t.Errorf("expected 0 environments, got %d", len(loaded.Environments))
+	}
+	if loaded.Providers["claude-schedule"].RenderDir != "documentation/agents" {
+		t.Errorf("RenderDir = %q, want documentation/agents", loaded.Providers["claude-schedule"].RenderDir)
 	}
 	if loaded.WorstCaseDailyTokens != 0 {
 		t.Errorf("WorstCaseDailyTokens = %d, want 0 for claude-only factory", loaded.WorstCaseDailyTokens)
@@ -699,6 +703,55 @@ providers:
 `,
 			autoYAML: baseAuto,
 			wantErr:  "api_key_env is not supported",
+		},
+		{
+			name: "claude-code-action rejects render_dir",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  ca: { type: claude-code-action, render_dir: docs/agents }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "render_dir is not supported",
+		},
+		{
+			name: "gemini-triggers rejects render_dir",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  gt: { type: gemini-triggers, agent: ag, render_dir: docs/agents }
+defaults: { time_zone: UTC, model: m, max_total_tokens: 1000, execution_timeout_seconds: 60, max_consecutive_failures: 1, environment: default }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "render_dir is not supported",
+		},
+		{
+			name: "render_dir rejects absolute path",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  cs: { type: claude-code-schedule, render_dir: /etc/prompts }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "repo-relative path",
+		},
+		{
+			name: "render_dir rejects parent traversal",
+			factoryYAML: `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata: { name: demo }
+providers:
+  cs: { type: claude-code-schedule, render_dir: ../escape }
+`,
+			autoYAML: baseAuto,
+			wantErr:  "within the repository root",
 		},
 		{
 			name: "neither provider nor providers",

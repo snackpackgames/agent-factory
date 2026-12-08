@@ -112,16 +112,24 @@
         "agent": { "type": "string", "examples": ["antigravity-preview-09-2026"], "description": "Required for Gemini providers." },
         "model": { "type": "string", "description": "Optional default model for automations bound to this provider." },
         "api_key_env": { "type": "string", "pattern": "^[A-Za-z_][A-Za-z0-9_]*$", "description": "Optional environment variable holding the API key (Gemini providers only; defaults to GEMINI_API_KEY)." },
-        "base_url": { "type": "string", "format": "uri", "description": "Optional API base URL override (Gemini providers only)." }
+        "base_url": { "type": "string", "format": "uri", "description": "Optional API base URL override (Gemini providers only)." },
+        "render_dir": { "type": "string", "minLength": 1, "description": "Optional repo-relative directory where `agent-factory render` writes/checks compiled prompts (claude-code-schedule only; defaults to .agent-factory/rendered)." }
       },
       "allOf": [
         {
           "if": { "properties": { "type": { "enum": ["gemini-triggers", "gemini-interactions"] } } },
-          "then": { "required": ["agent"] }
+          "then": {
+            "required": ["agent"],
+            "not": { "required": ["render_dir"] }
+          }
         },
         {
           "if": { "properties": { "type": { "enum": ["claude-code-schedule", "claude-code-action"] } } },
           "then": { "not": { "anyOf": [{ "required": ["agent"] }, { "required": ["api_key_env"] }, { "required": ["base_url"] }] } }
+        },
+        {
+          "if": { "properties": { "type": { "const": "claude-code-action" } } },
+          "then": { "not": { "required": ["render_dir"] } }
         }
       ]
     },

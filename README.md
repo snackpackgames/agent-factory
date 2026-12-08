@@ -84,7 +84,11 @@ No Gemini API key or `environments/` directory is needed. See [`examples/claude-
 agent-factory validate --dir .agent-factory --strict
 
 # Render compiled prompts (with run contracts) to check into main for Claude Code /schedule
-agent-factory render --dir .agent-factory --provider claude-schedule --all --out-dir .agent-factory/rendered
+# (writes to provider.render_dir, defaulting to .agent-factory/rendered)
+agent-factory render --dir .agent-factory --provider claude-schedule --all
+
+# Fail closed in CI if checked-in rendered prompts are missing or out of date
+agent-factory render --dir .agent-factory --provider claude-schedule --all --check
 
 # Print the one-line bootstrap prompt to paste into Claude Code /schedule
 agent-factory render --dir .agent-factory --format bootstrap issue-pickup
@@ -290,7 +294,7 @@ A prompt hash or model that differs from the base config is a warning (skipped w
 | Command | Description |
 | :--- | :--- |
 | `agent-factory validate` | Offline YAML schema validation, capability & budget-cap checks, and template rendering (`--json`, `--strict`, `--provider`) |
-| `agent-factory render` | Renders compiled prompt + run contract (`--format prompt\|json\|bootstrap`, `--out`, `--all --out-dir`, `--provider`, `--respect-enabled`) |
+| `agent-factory render` | Renders compiled prompt + run contract (`--format prompt\|json\|bootstrap`, `--out`, `--all --out-dir`, `--check`, `--provider`, `--respect-enabled`) |
 | `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify` (`--base`, `--branch`, `--body-file`, `--markdown`, `--no-verify`) |
 
 ### Gemini API commands

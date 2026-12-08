@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -181,5 +182,128 @@ prompt:
 		if _, err := os.Stat(filepath.Join(outAll, name)); err != nil {
 			t.Errorf("expected %s to be written: %v", name, err)
 		}
+	}
+}
+
+func TestRunRenderCheckAndRenderDir(t *testing.T) {
+	repo := t.TempDir()
+	factoryDir := filepath.Join(repo, ".agent-factory")
+	write := func(rel, content string) {
+		t.Helper()
+		p := filepath.Join(repo, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(".agent-factory/factory.yaml", `
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: fiber
+  default_branch: main
+providers:
+  claude-schedule:
+    type: claude-code-schedule
+    render_dir: documentation/agents
+defaults:
+  provider: claude-schedule
+`)
+	write(".agent-factory/automations/issue-pickup.yaml", `
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: issue-pickup
+schedule: "12 2,8 * * *"
+prompt:
+  inline: "Pick up one issue."
+objective:
+  goal: Resolve one issue.
+  done_when: ["Tests pass"]
+verify:
+  - name: test
+    run: go test ./...
+`)
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(repo); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	// 1. Bootstrap automatically points at provider.render_dir (documentation/agents/).
+	bootOut, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", factoryDir, "--format", "bootstrap", "issue-pickup"})
+	})
+	if err != nil {
+		t.Fatalf("render bootstrap: %v", err)
+	}
+	if !strings.Contains(bootOut, "git show origin/main:documentation/agents/issue-pickup.md") {
+		t.Errorf("bootstrap did not use provider.render_dir:\n%s", bootOut)
+	}
+
+	// 2. --all --check fails with exit code 1 when rendered file is missing.
+	missOut, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", factoryDir, "--provider", "claude-schedule", "--all", "--check"})
+	})
+	var exitErr *exitCodeError
+	if !errors.As(err, &exitErr) || exitErr.code != 1 {
+		t.Fatalf("expected exit code 1 for missing file, got: %v\n%s", err, missOut)
+	}
+	if !strings.Contains(missOut, "MISSING documentation/agents/issue-pickup.md") {
+		t.Errorf("expected MISSING summary:\n%s", missOut)
+	}
+
+	// 3. --all writes directly into documentation/agents/ without passing --out-dir.
+	if _, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", factoryDir, "--provider", "claude-schedule", "--all"})
+	}); err != nil {
+		t.Fatalf("render --all: %v", err)
+	}
+	renderedPath := filepath.Join(repo, "documentation", "agents", "issue-pickup.md")
+	rawBytes, err := os.ReadFile(renderedPath)
+	if err != nil {
+		t.Fatalf("expected rendered file at %s: %v", renderedPath, err)
+	}
+
+	// 4. --all --check passes cleanly now.
+	okOut, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", factoryDir, "--provider", "claude-schedule", "--all", "--check"})
+	})
+	if err != nil || !strings.Contains(okOut, "OK: 1 rendered prompt(s) up to date.") {
+		t.Fatalf("expected up-to-date check pass, err=%v\n%s", err, okOut)
+	}
+
+	// 5. Single-automation --check passes (even with CRLF line endings on Windows).
+	crlf := strings.ReplaceAll(string(rawBytes), "\n", "\r\n")
+	if err := os.WriteFile(renderedPath, []byte(crlf), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", factoryDir, "--check", "issue-pickup"})
+	}); err != nil {
+		t.Fatalf("expected CRLF-normalized --check pass, got: %v", err)
+	}
+
+	// 6. Modifying the checked-in file causes --check to fail with a STALE diff summary.
+	stale := strings.Replace(string(rawBytes), "Pick up one issue.", "Outdated prompt text.", 1)
+	if err := os.WriteFile(renderedPath, []byte(stale), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	staleOut, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", factoryDir, "--provider", "claude-schedule", "--all", "--check"})
+	})
+	if !errors.As(err, &exitErr) || exitErr.code != 1 {
+		t.Fatalf("expected exit code 1 on stale file, got: %v\n%s", err, staleOut)
+	}
+	if !strings.Contains(staleOut, "STALE   documentation/agents/issue-pickup.md") ||
+		!strings.Contains(staleOut, "first diff at line 1") ||
+		!strings.Contains(staleOut, "Outdated prompt text.") {
+		t.Errorf("unexpected stale diff summary:\n%s", staleOut)
 	}
 }
