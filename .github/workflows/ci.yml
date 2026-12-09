@@ -111,6 +111,8 @@ jobs:
           test -s "${RUNNER_TEMP}/rendered/issue-pickup.md"
           test -s "${RUNNER_TEMP}/rendered/pr-triage.md"
           ./bin/agent-factory render --dir examples/claude-code/.agent-factory --all --out-dir "${RUNNER_TEMP}/rendered" --check
+          ./bin/agent-factory status --dir examples/claude-code/.agent-factory --out-dir "${RUNNER_TEMP}/rendered"
+          ./bin/agent-factory doctor --dir examples/claude-code/.agent-factory --out-dir "${RUNNER_TEMP}/rendered"
       - name: Exercise composite action (validate)
         uses: ./
         with:
@@ -124,6 +126,12 @@ jobs:
           dir: examples/claude-code/.agent-factory
           out_dir: ${{ runner.temp }}/rendered
           check: "true"
+      - name: Exercise composite action (doctor)
+        uses: ./
+        with:
+          command: doctor
+          dir: examples/claude-code/.agent-factory
+          out_dir: ${{ runner.temp }}/rendered
       - name: Exercise composite action (render)
         id: render_action
         uses: ./

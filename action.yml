@@ -54,7 +54,7 @@ inputs:
     required: false
     default: "false"
   out_dir:
-    description: "For render: output directory for rendered prompts (overrides provider.render_dir / .agent-factory/rendered)"
+    description: "For render/status/doctor: directory for checked-in rendered prompts (overrides provider.render_dir / .agent-factory/rendered)"
     required: false
     default: ""
   base_ref:
@@ -70,7 +70,7 @@ inputs:
     required: false
     default: "true"
   gemini_api_key:
-    description: "Gemini API key (required for plan, apply, run, exec, env-warm, status, doctor, inspect, delete-triggers)"
+    description: "Gemini API key (required for Gemini commands: plan, apply, run, exec, env-warm, inspect, delete-triggers, and Gemini providers in status/doctor)"
     required: false
     default: ""
   github_token:
@@ -325,10 +325,18 @@ runs:
             "$BIN" "${ENV_ARGS[@]}" || RC=$?
             ;;
           status)
-            run_af status || RC=$?
+            STATUS_EXTRA=()
+            if [ -n "${INPUT_OUT_DIR}" ]; then
+              STATUS_EXTRA+=(--out-dir "${INPUT_OUT_DIR}")
+            fi
+            run_af status "${STATUS_EXTRA[@]}" || RC=$?
             ;;
           doctor)
-            run_af doctor || RC=$?
+            DOCTOR_EXTRA=()
+            if [ -n "${INPUT_OUT_DIR}" ]; then
+              DOCTOR_EXTRA+=(--out-dir "${INPUT_OUT_DIR}")
+            fi
+            run_af doctor "${DOCTOR_EXTRA[@]}" || RC=$?
             ;;
           delete-triggers)
             run_af delete-triggers || RC=$?

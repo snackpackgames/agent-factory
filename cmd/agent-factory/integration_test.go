@@ -542,13 +542,39 @@ func TestIntegrationExamplesClaudeCodeLifecycle(t *testing.T) {
 	}{
 		{"plan", func() error { return runPlan([]string{"--dir", exampleDir}) }},
 		{"apply", func() error { return runApply([]string{"--dir", exampleDir}) }},
-		{"status", func() error { return runStatus([]string{"--dir", exampleDir}) }},
 		{"delete-triggers", func() error { return runDeleteTriggers([]string{"--dir", exampleDir}) }},
-		{"doctor", func() error { return runDoctor([]string{"--dir", exampleDir}) }},
 	} {
 		if _, err := captureStdout(t, tc.fn); err != nil {
 			t.Errorf("%s failed on claude-code example: %v", tc.name, err)
 		}
+	}
+
+	// status and doctor report configured Claude Code automations and verify rendered prompts offline.
+	statusOut, err := captureStdout(t, func() error {
+		return runStatus([]string{"--dir", exampleDir, "--out-dir", allDir})
+	})
+	if err != nil {
+		t.Fatalf("claude-code status failed: %v\n%s", err, statusOut)
+	}
+	for _, want := range []string{
+		"claude-repo/issue-pickup",
+		"claude-repo/pr-triage",
+		"model=claude-sonnet-4-6",
+		"rendered=ok",
+	} {
+		if !strings.Contains(statusOut, want) {
+			t.Errorf("claude-code status missing %q:\n%s", want, statusOut)
+		}
+	}
+
+	docOut, err := captureStdout(t, func() error {
+		return runDoctor([]string{"--dir", exampleDir, "--out-dir", allDir})
+	})
+	if err != nil {
+		t.Fatalf("claude-code doctor --out-dir failed: %v\n%s", err, docOut)
+	}
+	if !strings.Contains(docOut, "contract=valid") || !strings.Contains(docOut, "issue-pickup.md") {
+		t.Errorf("unexpected claude-code doctor output:\n%s", docOut)
 	}
 
 	// exec must reject Claude-only automation with a helpful render hint.
@@ -653,6 +679,58 @@ func TestIntegrationExamplesHybridLifecycle(t *testing.T) {
 	}
 	if payload.Provider != "claude-action" || payload.ProviderType != config.ProviderTypeClaudeCodeAction || payload.Model != "claude-sonnet-4-6" {
 		t.Errorf("unexpected hybrid render json payload: %+v", payload)
+	}
+
+	// 5. status shows live Gemini triggers alongside Claude Code and gemini-interactions automations.
+	hybridStatus, err := captureStdout(t, func() error {
+		return runStatus([]string{"--dir", exampleDir})
+	})
+	if err != nil {
+		t.Fatalf("hybrid status failed: %v\n%s", err, hybridStatus)
+	}
+	for _, want := range []string{
+		"hybrid-app/nightly-sweep",
+		"hybrid-app/issue-pickup",
+		"hybrid-app/pr-triage",
+		"hybrid-app/deep-fixit",
+		"type=claude-code-schedule",
+		"type=claude-code-action",
+		"type=gemini-interactions",
+	} {
+		if !strings.Contains(hybridStatus, want) {
+			t.Errorf("hybrid status missing %q:\n%s", want, hybridStatus)
+		}
+	}
+
+	// 6. doctor runs both offline Claude Code readiness checks and live Gemini probes across all 4 providers.
+	hybridDoc, err := captureStdout(t, func() error {
+		return runDoctor([]string{"--dir", exampleDir})
+	})
+	if err != nil {
+		t.Fatalf("hybrid doctor failed: %v\n%s", err, hybridDoc)
+	}
+	for _, want := range []string{
+		"=== 1. Offline Config & Bindings ===",
+		"=== 2. Run Contracts & Guardrails ===",
+		"=== 1. Credentials ===",
+		"Probe: 3d. Full environment",
+	} {
+		if !strings.Contains(hybridDoc, want) {
+			t.Errorf("hybrid doctor missing %q:\n%s", want, hybridDoc)
+		}
+	}
+
+	// 7. Targeting a Claude provider in a hybrid factory works 100% offline with GEMINI_API_KEY unset.
+	t.Setenv("GEMINI_API_KEY", "")
+	if _, err := captureStdout(t, func() error {
+		return runStatus([]string{"--dir", exampleDir, "--provider", "claude-schedule"})
+	}); err != nil {
+		t.Fatalf("offline hybrid status --provider claude-schedule failed: %v", err)
+	}
+	if _, err := captureStdout(t, func() error {
+		return runDoctor([]string{"--dir", exampleDir, "--provider", "claude-schedule"})
+	}); err != nil {
+		t.Fatalf("offline hybrid doctor --provider claude-schedule failed: %v", err)
 	}
 }
 
