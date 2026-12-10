@@ -1,0 +1,30 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: regional-sweep
+  description: Maintenance sweep fanned out across two isolated Gemini trigger accounts (US and EU)
+providers:
+  - triggers-us
+  - triggers-eu
+environment: ephemeral
+schedule: "0 3 * * *"
+runtime:
+  max_total_tokens: 200000
+  execution_timeout_seconds: 600
+prompt:
+  template: shared://prompts/sweep.md
+  vars:
+    REPO: owner/advanced-app
+    FOCUS: stale-issues
+    TEST_CMD: go test ./...
+objective:
+  goal: Complete a daily maintenance sweep across open issues and stale branches.
+  done_when:
+    - Sweep findings are summarized cleanly with at most one small cleanup PR.
+verify:
+  - name: test
+    run: go test ./...
+output:
+  artifacts:
+    - report_url

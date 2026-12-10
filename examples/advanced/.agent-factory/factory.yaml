@@ -1,0 +1,55 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/factory.schema.json
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: advanced-app
+  repo: owner/advanced-app
+  default_branch: main
+
+# Reusable prompt template registries (local path or HTTPS base URL).
+# Override locally during development with: --template-dir shared=/path/to/templates
+templates:
+  shared: ../templates
+
+# Multi-account Gemini providers with per-provider API key env vars and base URLs,
+# plus a dedicated interactions provider paired with a persistent warm sandbox.
+providers:
+  triggers-us:
+    type: gemini-triggers
+    agent: antigravity-preview-09-2026
+    model: gemini-3.5-flash-lite
+    api_key_env: GEMINI_US_API_KEY
+    base_url: https://generativelanguage.googleapis.com/v1beta
+  triggers-eu:
+    type: gemini-triggers
+    agent: antigravity-preview-09-2026
+    model: gemini-3.5-flash-lite
+    api_key_env: GEMINI_EU_API_KEY
+    base_url: https://generativelanguage.googleapis.com/v1beta
+  interactions-warm:
+    type: gemini-interactions
+    agent: antigravity-preview-09-2026
+    model: gemini-3.8-flash
+    api_key_env: GEMINI_US_API_KEY
+
+defaults:
+  provider: triggers-us
+  time_zone: UTC
+  max_total_tokens: 200000
+  execution_timeout_seconds: 600
+  max_consecutive_failures: 3
+  environment: ephemeral
+
+credentials:
+  - id: github-advanced-pat
+    type: bearer_token
+    description: Fine-grained GitHub PAT scoped to owner/advanced-app (Contents, Issues, PRs R/W)
+
+# Empty branch_root ("") defers to the repository's own branch naming conventions
+# (e.g. fix/..., feat/...); `check-pr` identifies agent PRs by their result block only.
+guardrails:
+  branch_root: ""
+  frozen_paths:
+    - .agent-factory/**
+    - .github/workflows/**
+  max_daily_tokens: 2000000
