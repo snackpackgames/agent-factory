@@ -35,6 +35,7 @@ Declare your scheduled routines, named providers, prompt templates, run contract
 | [`examples/claude-code/`](examples/claude-code/.agent-factory/) | `claude-code-schedule`, `claude-code-action` | Minimal Claude-only factory (no `environments/` or Gemini secrets), passes `validate --strict` |
 | [`examples/basic/`](examples/basic/.agent-factory/) | `gemini-triggers`, `gemini-interactions` | Gemini Triggers + Interactions fan-out, remote sandbox, egress credentials, run contract |
 | [`examples/hybrid/`](examples/hybrid/.agent-factory/) | All 4 provider types | Runs issue pickup & PR triage on Claude Code Cloud/Actions and sweeps/deep-fixit on Gemini API in one factory |
+| [`examples/advanced/`](examples/advanced/.agent-factory/) | Multi-account Gemini Triggers + Interactions | Reusable `templates:` + `vars:`, persistent warm sandbox (`persist`, `bootstrap`, `max_cumulative_tokens`), multi-account `api_key_env`/`base_url`, and `branch_root: ""` |
 | [`examples/workflows/`](examples/workflows/) | GitHub Actions | Drop-in workflows for Claude Code Action, `/schedule` prompt sync, Gemini GitOps, and `check-pr` |
 
 ---

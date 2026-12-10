@@ -1,0 +1,32 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: warm-fixit
+  description: Resolves one agent-fixit issue in a persistent warm sandbox with a cumulative token cap
+provider: interactions-warm
+environment: warm
+schedule: "0 4 * * *"
+runtime:
+  max_total_tokens: 400000
+  max_cumulative_tokens: 2500000
+  execution_timeout_seconds: 1800
+prompt:
+  template: shared://prompts/issue-fix.md
+  vars:
+    REPO: owner/advanced-app
+    LABEL: agent-fixit
+    TEST_CMD: go test ./...
+objective:
+  goal: Resolve one open agent-fixit issue with a minimal fix and regression test.
+  done_when:
+    - The issue's reproduction steps no longer fail.
+    - A regression test covers the fix and passes locally.
+  out_of_scope:
+    - Unrelated refactors or dependency bumps.
+verify:
+  - name: test
+    run: go test ./...
+output:
+  artifacts:
+    - issue_url

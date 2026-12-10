@@ -36,6 +36,7 @@ type mockGeminiServer struct {
 	// If >0, background interactions stay in_progress on first poll with this token count.
 	inProgressTokens int64
 	canceledIDs      []string
+	createdPayloads  []map[string]any
 }
 
 type mockInteraction struct {
@@ -156,6 +157,7 @@ func (m *mockGeminiServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 400)
 			return
 		}
+		m.createdPayloads = append(m.createdPayloads, payload)
 		if envStr, ok := payload["environment"].(string); ok && envStr != "" && envStr == m.expiredEnvID {
 			http.Error(w, "environment expired", 404)
 			return
@@ -970,5 +972,359 @@ guardrails:
 	}
 	if !strings.Contains(badOut, "modifies frozen paths") {
 		t.Errorf("expected frozen paths failure message:\n%s", badOut)
+	}
+}
+
+// TestIntegrationExamplesAdvancedLifecycle exercises examples/advanced/ end-to-end,
+// covering reusable templates (`templates:` + `vars:` + `--template-dir`), persistent
+// warm sandboxes (`persist: true`, `bootstrap`, `bootstrap_model`, `max_cumulative_tokens`),
+// multi-account Gemini providers (`api_key_env` + `base_url`), and repo-convention
+// branches (`guardrails.branch_root: ""` with result-block-only `check-pr`).
+func TestIntegrationExamplesAdvancedLifecycle(t *testing.T) {
+	exampleRoot := filepath.Join("..", "..", "examples", "advanced")
+	exampleDir := filepath.Join(exampleRoot, ".agent-factory")
+
+	// 1. Validate the checked-in examples/advanced/.agent-factory strictly offline.
+	valOut, err := captureStdout(t, func() error {
+		return runValidate([]string{"--dir", exampleDir, "--strict"})
+	})
+	if err != nil {
+		t.Fatalf("advanced validate --strict failed: %v\n%s", err, valOut)
+	}
+	for _, want := range []string{
+		"Valid factory: advanced-app (3 provider(s), 2 environment(s), 2 automation(s), 1 credential ref(s))",
+		"api_key_env=GEMINI_US_API_KEY",
+		"api_key_env=GEMINI_EU_API_KEY",
+		"contract=result-block-only",
+		"Worst-case spend: 800000 tokens/day",
+	} {
+		if !strings.Contains(valOut, want) {
+			t.Errorf("advanced validate output missing %q:\n%s", want, valOut)
+		}
+	}
+
+	// 2. Verify reusable prompt templates (`shared://...` + `vars:`) and `--template-dir` override.
+	renderedDefault, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", exampleDir, "warm-fixit"})
+	})
+	if err != nil {
+		t.Fatalf("render warm-fixit failed: %v", err)
+	}
+	for _, want := range []string{
+		"Work in repository `owner/advanced-app`",
+		"oldest open issue labeled `agent-fixit`",
+		"Run `go test ./...`",
+		"Name the branch by this repository's own conventions.",
+	} {
+		if !strings.Contains(renderedDefault, want) {
+			t.Errorf("rendered warm-fixit missing %q:\n%s", want, renderedDefault)
+		}
+	}
+
+	overrideRoot := t.TempDir()
+	for rel, body := range map[string]string{
+		filepath.Join("prompts", "issue-fix.md"): "LOCAL OVERRIDE for {{REPO}} label={{LABEL}} cmd={{TEST_CMD}}\n",
+		filepath.Join("prompts", "sweep.md"):     "LOCAL SWEEP OVERRIDE for {{REPO}} focus={{FOCUS}} cmd={{TEST_CMD}}\n",
+	} {
+		p := filepath.Join(overrideRoot, rel)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renderedOverride, err := captureStdout(t, func() error {
+		return runRender([]string{"--dir", exampleDir, "--template-dir", "shared=" + overrideRoot, "warm-fixit"})
+	})
+	if err != nil {
+		t.Fatalf("render warm-fixit with --template-dir failed: %v", err)
+	}
+	if !strings.Contains(renderedOverride, "LOCAL OVERRIDE for owner/advanced-app label=agent-fixit cmd=go test ./...") {
+		t.Errorf("expected --template-dir override to take effect:\n%s", renderedOverride)
+	}
+
+	// 3. Copy examples/advanced/ into a temp workspace pointing triggers-us and triggers-eu
+	// at two isolated mock Gemini API servers (separate API keys & base URLs).
+	mockUS := newMockGeminiServer("us-secret-key")
+	srvUS := httptest.NewServer(mockUS)
+	defer srvUS.Close()
+
+	mockEU := newMockGeminiServer("eu-secret-key")
+	srvEU := httptest.NewServer(mockEU)
+	defer srvEU.Close()
+
+	t.Setenv("GEMINI_US_API_KEY", "us-secret-key")
+	t.Setenv("GEMINI_EU_API_KEY", "eu-secret-key")
+	t.Setenv("GEMINI_API_BASE_URL", srvUS.URL+"/v1beta")
+	t.Setenv("GITHUB_TOKEN", "ghp_advanced_mock")
+
+	tmpRoot := t.TempDir()
+	copyTree := func(src, dst string) {
+		t.Helper()
+		err := filepath.Walk(src, func(path string, info os.FileInfo, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			rel, err := filepath.Rel(src, path)
+			if err != nil {
+				return err
+			}
+			target := filepath.Join(dst, rel)
+			if info.IsDir() {
+				return os.MkdirAll(target, 0o755)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			return os.WriteFile(target, data, 0o644)
+		})
+		if err != nil {
+			t.Fatalf("copyTree %s -> %s: %v", src, dst, err)
+		}
+	}
+	copyTree(exampleRoot, tmpRoot)
+
+	// Rewrite the two explicit base_url lines to the US and EU mock servers.
+	tmpFactoryPath := filepath.Join(tmpRoot, ".agent-factory", "factory.yaml")
+	rawFactory, err := os.ReadFile(tmpFactoryPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewritten := strings.Replace(string(rawFactory), "base_url: https://generativelanguage.googleapis.com/v1beta", "base_url: "+srvUS.URL+"/v1beta", 1)
+	rewritten = strings.Replace(rewritten, "base_url: https://generativelanguage.googleapis.com/v1beta", "base_url: "+srvEU.URL+"/v1beta", 1)
+	if err := os.WriteFile(tmpFactoryPath, []byte(rewritten), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tmpFactoryDir := filepath.Join(tmpRoot, ".agent-factory")
+
+	// Provision github-advanced-pat on both isolated accounts.
+	for _, prov := range []string{"triggers-us", "triggers-eu"} {
+		if _, err := captureStdout(t, func() error {
+			return runCredentials([]string{"create", "--dir", tmpFactoryDir, "--provider", prov, "--id", "github-advanced-pat"})
+		}); err != nil {
+			t.Fatalf("credentials create (%s): %v", prov, err)
+		}
+	}
+
+	// Reconcile both accounts and verify trigger isolation & idempotent replan.
+	applyOut, err := captureStdout(t, func() error {
+		return runApply([]string{"--dir", tmpFactoryDir})
+	})
+	if err != nil {
+		t.Fatalf("advanced apply failed: %v\n%s", err, applyOut)
+	}
+	mockUS.mu.Lock()
+	usCount := len(mockUS.triggers)
+	mockUS.mu.Unlock()
+	mockEU.mu.Lock()
+	euCount := len(mockEU.triggers)
+	mockEU.mu.Unlock()
+	if usCount != 1 || euCount != 1 {
+		t.Fatalf("expected 1 trigger per account, got US=%d EU=%d\n%s", usCount, euCount, applyOut)
+	}
+	if replanOut, err := captureStdout(t, func() error {
+		return runPlan([]string{"--dir", tmpFactoryDir, "--detailed-exitcode"})
+	}); err != nil {
+		t.Fatalf("expected zero-drift replan across multi-account triggers, err=%v\n%s", err, replanOut)
+	}
+
+	// status displays both isolated trigger accounts and the direct-exec warm provider.
+	statusOut, err := captureStdout(t, func() error {
+		return runStatus([]string{"--dir", tmpFactoryDir})
+	})
+	if err != nil {
+		t.Fatalf("advanced status failed: %v\n%s", err, statusOut)
+	}
+	for _, want := range []string{
+		"advanced-app/regional-sweep@triggers-us",
+		"advanced-app/regional-sweep@triggers-eu",
+		"Provider: interactions-warm (type=gemini-interactions, mode=direct-exec)",
+		"advanced-app/warm-fixit",
+	} {
+		if !strings.Contains(statusOut, want) {
+			t.Errorf("advanced status missing %q:\n%s", want, statusOut)
+		}
+	}
+
+	// 4. Persistent warm sandbox: env warm uses bootstrap + bootstrap_model, then exec reuses environment_id.
+	warmIDFile := filepath.Join(t.TempDir(), "warm-env-id")
+	warmOut, err := captureStdout(t, func() error {
+		return runEnv([]string{"warm", "--dir", tmpFactoryDir, "--provider", "interactions-warm", "--poll-interval", "5ms", "--write-environment-id", warmIDFile, "warm"})
+	})
+	if err != nil {
+		t.Fatalf("env warm failed: %v\n%s", err, warmOut)
+	}
+	warmIDBytes, err := os.ReadFile(warmIDFile)
+	if err != nil || strings.TrimSpace(string(warmIDBytes)) == "" {
+		t.Fatalf("expected warm environment_id in file, got %q err=%v", string(warmIDBytes), err)
+	}
+	warmEnvID := strings.TrimSpace(string(warmIDBytes))
+
+	mockUS.mu.Lock()
+	if len(mockUS.createdPayloads) == 0 {
+		mockUS.mu.Unlock()
+		t.Fatal("expected env warm to POST /interactions")
+	}
+	warmPayload := mockUS.createdPayloads[len(mockUS.createdPayloads)-1]
+	mockUS.mu.Unlock()
+	if inputStr, _ := warmPayload["input"].(string); !strings.Contains(inputStr, "git fetch --all --prune && go mod download") {
+		t.Errorf("expected bootstrap prompt in env warm payload, got: %q", inputStr)
+	}
+	if ac, _ := warmPayload["agent_config"].(map[string]any); ac["model"] != "gemini-3.5-flash-lite" {
+		t.Errorf("expected bootstrap_model gemini-3.5-flash-lite, got: %v", ac["model"])
+	}
+
+	// exec reuses the warmed environment_id.
+	execOut, err := captureStdout(t, func() error {
+		return runExec([]string{"--dir", tmpFactoryDir, "--poll-interval", "5ms", "--environment-id", warmEnvID, "warm-fixit"})
+	})
+	if err != nil {
+		t.Fatalf("warm exec failed: %v\n%s", err, execOut)
+	}
+	mockUS.mu.Lock()
+	execPayload := mockUS.createdPayloads[len(mockUS.createdPayloads)-1]
+	mockUS.mu.Unlock()
+	if execPayload["environment"] != warmEnvID {
+		t.Errorf("expected exec to reuse warm environment_id %q, got %v", warmEnvID, execPayload["environment"])
+	}
+
+	// exec enforces runtime.max_cumulative_tokens (2500000 from warm-fixit.yaml) with no CLI flag override.
+	mockUS.mu.Lock()
+	mockUS.inProgressTokens = 3_000_000
+	mockUS.mu.Unlock()
+	_, capErr := captureStdout(t, func() error {
+		return runExec([]string{"--dir", tmpFactoryDir, "--poll-interval", "5ms", "warm-fixit"})
+	})
+	if capErr == nil || !strings.Contains(capErr.Error(), "max_cumulative_tokens") {
+		t.Fatalf("expected YAML max_cumulative_tokens cancellation error, got: %v", capErr)
+	}
+	mockUS.mu.Lock()
+	canceled := len(mockUS.canceledIDs)
+	mockUS.inProgressTokens = 0
+	mockUS.mu.Unlock()
+	if canceled == 0 {
+		t.Errorf("expected CancelInteraction to be called when exceeding YAML max_cumulative_tokens")
+	}
+
+	// Scoped delete-triggers removes only triggers-us while leaving triggers-eu intact.
+	if _, err := captureStdout(t, func() error {
+		return runDeleteTriggers([]string{"--dir", tmpFactoryDir, "--provider", "triggers-us"})
+	}); err != nil {
+		t.Fatalf("delete-triggers triggers-us failed: %v", err)
+	}
+	mockUS.mu.Lock()
+	usAfter := len(mockUS.triggers)
+	mockUS.mu.Unlock()
+	mockEU.mu.Lock()
+	euAfter := len(mockEU.triggers)
+	mockEU.mu.Unlock()
+	if usAfter != 0 || euAfter != 1 {
+		t.Fatalf("expected US=0 EU=1 after scoped delete, got US=%d EU=%d", usAfter, euAfter)
+	}
+
+	// 5. Repo-convention branches (`guardrails.branch_root: ""`): result-block-only PR detection in git.
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available in PATH")
+	}
+	repo := t.TempDir()
+	t.Cleanup(func() {
+		_ = filepath.Walk(repo, func(path string, info os.FileInfo, err error) error {
+			if err == nil && info != nil {
+				_ = os.Chmod(path, 0o700)
+			}
+			return nil
+		})
+	})
+	copyTree(exampleRoot, repo)
+	if err := os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v1\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = repo
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.local",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.local",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s failed: %v\n%s", strings.Join(args, " "), err, string(out))
+		}
+	}
+	runGit("init", "-b", "main")
+	runGit("add", "-A")
+	runGit("commit", "-m", "initial base")
+
+	loadedAdv, err := config.Load(filepath.Join(repo, ".agent-factory"), config.LoadOptions{})
+	if err != nil {
+		t.Fatalf("Load advanced repo: %v", err)
+	}
+	var warmAuto config.ResolvedAutomation
+	for _, a := range loadedAdv.Automations {
+		if a.Name == "warm-fixit" {
+			warmAuto = a
+			break
+		}
+	}
+	idx := strings.Index(warmAuto.RenderedPrompt, config.ResultBlockMarker)
+	end := strings.Index(warmAuto.RenderedPrompt[idx:], "-->")
+	resultBlock := warmAuto.RenderedPrompt[idx : idx+end+3]
+
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(repo); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Chdir(origWD) }()
+
+	// 5a. Human PR on a repo-convention branch (`fix/issue-42`) without a result block is skipped.
+	runGit("checkout", "-b", "fix/issue-42")
+	if err := os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v2\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", "app.txt")
+	runGit("commit", "-m", "fix issue 42")
+
+	humanBody := filepath.Join(t.TempDir(), "human.md")
+	if err := os.WriteFile(humanBody, []byte("Manual human fix for #42.\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	skipOut, err := captureStdout(t, func() error {
+		return runCheckPR([]string{"--base", "main", "--head", "HEAD", "--branch", "fix/issue-42", "--body-file", humanBody, "--no-verify"})
+	})
+	if err != nil || !strings.Contains(skipOut, "Not an agent PR") {
+		t.Fatalf("expected human PR without result block to skip cleanly, err=%v\n%s", err, skipOut)
+	}
+
+	// 5b. Agent PR on the same repo-convention branch WITH a result block is matched and passes.
+	agentBody := filepath.Join(t.TempDir(), "agent.md")
+	if err := os.WriteFile(agentBody, []byte("Automated fix for #42.\n\n"+resultBlock+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	passOut, err := captureStdout(t, func() error {
+		return runCheckPR([]string{"--base", "main", "--head", "HEAD", "--branch", "fix/issue-42", "--body-file", agentBody, "--no-verify", "--markdown"})
+	})
+	if err != nil || !strings.Contains(passOut, "All checks passed") {
+		t.Fatalf("expected result-block-only agent PR to pass, err=%v\n%s", err, passOut)
+	}
+
+	// 5c. Agent PR on repo-convention branch touching a frozen path fails check-pr.
+	if err := os.WriteFile(filepath.Join(repo, ".agent-factory", "factory.yaml"), []byte("tampered\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	runGit("add", ".agent-factory/factory.yaml")
+	runGit("commit", "-m", "touch frozen path")
+	failOut, err := captureStdout(t, func() error {
+		return runCheckPR([]string{"--base", "main", "--head", "HEAD", "--branch", "fix/issue-42", "--body-file", agentBody, "--no-verify"})
+	})
+	var exitErr2 *exitCodeError
+	if !errors.As(err, &exitErr2) || exitErr2.code != 1 || !strings.Contains(failOut, "modifies frozen paths") {
+		t.Fatalf("expected frozen path violation on result-block-only PR, err=%v\n%s", err, failOut)
 	}
 }

@@ -1,0 +1,28 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/environment.schema.json
+apiVersion: agent-factory/v1
+kind: Environment
+metadata:
+  name: warm
+
+sandbox:
+  type: remote
+  persist: true
+  bootstrap_model: gemini-3.5-flash-lite
+  bootstrap: |
+    Verify /workspace/repo is mounted, run `git fetch --all --prune && go mod download`, and reply OK.
+  sources:
+    - type: repository
+      source: https://github.com/owner/advanced-app
+      target: /workspace/repo
+  env:
+    GIT_AUTHOR_NAME: Advanced Agent
+    GIT_AUTHOR_EMAIL: agent@example.local
+    GIT_COMMITTER_NAME: Advanced Agent
+    GIT_COMMITTER_EMAIL: agent@example.local
+  network:
+    allowlist:
+      - domain: api.github.com
+        credential: github-advanced-pat
+      - domain: github.com
+        credential: github-advanced-pat
+      - domain: "*"

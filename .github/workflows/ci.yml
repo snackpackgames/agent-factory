@@ -103,6 +103,9 @@ jobs:
           ./bin/agent-factory validate --dir examples/basic/.agent-factory
           ./bin/agent-factory validate --dir examples/claude-code/.agent-factory --strict
           ./bin/agent-factory validate --dir examples/hybrid/.agent-factory --strict
+          ./bin/agent-factory validate --dir examples/advanced/.agent-factory --strict
+          ./bin/agent-factory render --dir examples/advanced/.agent-factory --template-dir shared=examples/advanced/templates --format json warm-fixit \
+            | jq -e '.enabled == true and .provider == "interactions-warm" and (.prompt | contains("owner/advanced-app"))'
           ./bin/agent-factory render --dir examples/claude-code/.agent-factory --format json pr-triage \
             | jq -e '.enabled == true and .provider == "claude-action" and .model == "claude-sonnet-4-6" and (.prompt | length > 0)'
           ./bin/agent-factory render --dir examples/hybrid/.agent-factory --format json issue-pickup \

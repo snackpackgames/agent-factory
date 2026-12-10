@@ -1,0 +1,19 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/environment.schema.json
+apiVersion: agent-factory/v1
+kind: Environment
+metadata:
+  name: ephemeral
+
+sandbox:
+  type: remote
+  sources:
+    - type: repository
+      source: https://github.com/owner/advanced-app
+      target: /workspace/repo
+  network:
+    allowlist:
+      - domain: api.github.com
+        credential: github-advanced-pat
+      - domain: github.com
+        credential: github-advanced-pat
+      - domain: "*"
