@@ -34,6 +34,10 @@ _Avoid_: Silent failure, offline routine
 A small, sanitized structured summary emitted by a CI-hosted agent run capturing execution outcome, token usage, estimated cost, and cap/error diagnostics without exposing raw logs.
 _Avoid_: Execution dump, scraped log
 
+**On-Demand Diagnostic**:
+A read-only provider detail fetch triggered interactively by a maintainer to inspect a specific run's steps or errors without modifying state.
+_Avoid_: Live write action, log scrape
+
 ### Health & Work Queues
 
 **Repo Health**:
@@ -57,3 +61,21 @@ _Avoid_: Issue backlog, todo list
 **Auxiliary Repo**:
 A tracked repository that supplies cross-repo context (such as ideation maps or cross-repo blockers) rather than running autonomous agents itself, excluded from missing-run alarms.
 _Avoid_: Inactive repo, ignored repo
+
+### Safe Actions & Access
+
+**Safe Action**:
+A bounded, reversible operational remediation invoked through the dashboard's write seam that repairs queue or run state without editing repository code, pull requests, or factory configuration.
+_Avoid_: Control plane edit, admin command, arbitrary dispatch
+
+**Action Audit Entry**:
+An append-only record of a Safe Action attempt—whether succeeded, blocked by guardrails, or failed—capturing who initiated it, the target, the verified preconditions, and the outcome.
+_Avoid_: Action log, click history
+
+**Viewer**:
+An authenticated dashboard role permitted to inspect operational observability data and trigger On-Demand Diagnostics, without permission to invoke Safe Actions.
+_Avoid_: Guest, anonymous user
+
+**Operator**:
+An authenticated dashboard role permitted both to inspect observability data and to invoke guarded Safe Actions when write execution is enabled.
+_Avoid_: Superuser, repo admin
