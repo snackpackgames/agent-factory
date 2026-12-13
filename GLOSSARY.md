@@ -1,0 +1,59 @@
+# Agent Factory
+
+Autonomous agent orchestration and multi-repo operational observability across GitHub repositories and agent providers.
+
+## Language
+
+### Run Observability
+
+**Run Outcome**:
+The canonical terminal or active state of an agent run across all providers: `Running`, `Succeeded`, `Idle Skipped`, `Incomplete`, `Failed`, or `Cancelled`.
+_Avoid_: Run conclusion, exit status, raw job status
+
+**Idle Skip**:
+A scheduled automation run that exited cleanly at pre-flight without invoking an LLM because there was no eligible work in the queue (`Idle Skipped`).
+_Avoid_: No-op success, empty run, skipped failure
+
+**Incomplete Run**:
+An agent run that stopped before finishing its objective due to a configured token, turn, spend, or wall-time cap (`Incomplete`), distinct from an execution crash.
+_Avoid_: Soft failure, budget crash
+
+**Cron Delay**:
+The elapsed time between a scheduled run's declared cron tick and when execution actually began, tracked orthogonally to Run Outcome.
+_Avoid_: Schedule failure, missed run
+
+**Side-Effect-Only Automation**:
+An automation whose provider exposes no run-history read API, so its activity can only be inferred from resulting repository artifacts such as pull requests, comments, or commits.
+_Avoid_: Unmonitored automation, opaque job
+
+**Quiet (Unobserved)**:
+The warning state for a Side-Effect-Only Automation when unblocked eligible work has sat past its expected cadence with no observed repository activity.
+_Avoid_: Silent failure, offline routine
+
+**Run Receipt**:
+A small, sanitized structured summary emitted by a CI-hosted agent run capturing execution outcome, token usage, estimated cost, and cap/error diagnostics without exposing raw logs.
+_Avoid_: Execution dump, scraped log
+
+### Health & Work Queues
+
+**Repo Health**:
+The operational pipeline status of a tracked repository (`Broken`, `Degraded`, `Healthy`, or `Auxiliary`/`Paused`), measuring automation reliability and budget safety rather than normal human review volume.
+_Avoid_: Repo status, overall score
+
+**Stuck Issue**:
+An open `ready-for-agent` issue that has at least one assignee, no linked open pull request, and no activity beyond the configured staleness window.
+_Avoid_: Abandoned issue, stale ticket
+
+**Merge Gate**:
+The set of open agent-authored pull requests awaiting triage, automated merge, fix-up resolution, or human review.
+_Avoid_: PR backlog, review list
+
+**Ready Queue**:
+The set of open `ready-for-agent` issues partitioned into unblocked-and-unclaimed work, blocked work (including cross-repo dependencies), and claimed or stuck work.
+_Avoid_: Issue backlog, todo list
+
+### Repository Roles
+
+**Auxiliary Repo**:
+A tracked repository that supplies cross-repo context (such as ideation maps or cross-repo blockers) rather than running autonomous agents itself, excluded from missing-run alarms.
+_Avoid_: Inactive repo, ignored repo
