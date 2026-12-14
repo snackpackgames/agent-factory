@@ -38,6 +38,10 @@ _Avoid_: Execution dump, scraped log
 A read-only provider detail fetch triggered interactively by a maintainer to inspect a specific run's steps or errors without modifying state.
 _Avoid_: Live write action, log scrape
 
+**Observed Side Effect**:
+An inferred repository footprint—such as an agent-authored pull request, comment, or commit—produced by a Side-Effect-Only Automation and tracked without a Run Outcome so it never inflates direct run tallies.
+_Avoid_: Synthetic run, fake run, inferred run
+
 ### Health & Work Queues
 
 **Repo Health**:
@@ -61,6 +65,20 @@ _Avoid_: Issue backlog, todo list
 **Auxiliary Repo**:
 A tracked repository that supplies cross-repo context (such as ideation maps or cross-repo blockers) rather than running autonomous agents itself, excluded from missing-run alarms.
 _Avoid_: Inactive repo, ignored repo
+
+### Multi-Repo Aggregation
+
+**Dashboard Registry**:
+The central declaration of tracked repositories, their active or Auxiliary Repo roles, manual workflow or routine mappings for unmigrated repositories, and Safe Action allowlists, overlaid with live `.agent-factory/` discovery.
+_Avoid_: Repo list, global config, polling manifest
+
+**Repo Snapshot**:
+The self-contained, point-in-time operational state assembled for a single tracked repository—combining Repo Health, automation statuses, Merge Gate, Ready Queue, runs, Observed Side Effects, and source sync status.
+_Avoid_: Repo payload, cached dashboard, repo summary
+
+**Org Roll-Up**:
+The multi-repository operational overview derived purely by folding tracked Repo Snapshots into prioritized Needs Attention tiers, per-repository health rows, and aggregate usage totals.
+_Avoid_: Global dashboard, cross-repo cache, master view
 
 ### Safe Actions & Access
 
