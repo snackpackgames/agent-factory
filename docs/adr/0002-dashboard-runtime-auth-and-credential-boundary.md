@@ -1,0 +1,21 @@
+---
+status: accepted
+---
+
+# Dashboard Runtime, Auth, and Credential Boundary
+
+We ship the private maintainer dashboard as a **single zero-extra-dependency Go server binary and Docker container** (embedding the static UI via `embed.FS` and storing `SnapshotStore`, `RunCache`, and append-only `Action Audit Entry` logs in a pure-stdlib atomic filesystem store on `DATA_DIR`), fronted for Snack Pack Games by **Fly.io + Cloudflare DNS + Cloudflare Access**. Authentication uses a **pluggable `Authenticator`** (built-in identity-only GitHub OAuth as the self-hostable default, plus verified `Cf-Access-Jwt-Assertion` JWT mode at the edge), while upstream credentials isolate reads from future `Safe Action` writes through a **single org-installed GitHub App** with separated runtime token minters and **named `gemini_key_ref`s** behind a transport-level HTTP `GET`-only guard whenever `ACTIONS_ENABLED=false`.
+
+## Considered Options
+
+- **Cloudflare Workers (TypeScript) + Workers Static Assets + D1/KV:** Rejected despite near-$0/month hosting on Snack Pack Games' existing Cloudflare account because it would duplicate `.agent-factory/` YAML loading, GitHub App JWT/REST/ZIP receipt parsing, `internal/gemini`, and `BuildOrgRollup` in TypeScript—splitting schema parity with Go and coupling self-hosters to Cloudflare.
+- **Embedded SQLite (`modernc.org/sqlite` or CGo) or external managed Postgres/R2:** Rejected for v1 because SQLite breaks `go.mod`'s zero-extra-dependency invariant (or forces a split module/CGo toolchain) and external databases add unnecessary credentials and operational surface for a single-instance private dashboard covering ~6–50 repositories.
+- **Authenticating reverse proxy only (no built-in login):** Rejected as the sole auth mechanism because self-hosters need zero-dependency out-of-the-box login with verified `@github_login` handles; conversely, GitHub OAuth alone would force a double-login behind Cloudflare Access.
+- **Two separate GitHub Apps (permanent reader App + optional operator App):** Rejected in favor of one App with per-token `permissions` and `repository_ids` downscoping because v1 installs the App read-only on GitHub anyway, v1.1+ scopes every write token to one repository and one write permission (`actions: write` or `issues: write`), and two private keys in the same process do not materially improve RCE isolation while doubling App rotation overhead.
+- **Runtime fetch of `Dashboard Registry` / RBAC from a private GitHub repo:** Rejected for v1 because it introduces a startup bootstrap dependency and mixes runtime mutable repo config with `Viewer`/`Operator` RBAC and `Safe Action` allowlists.
+
+## Consequences
+
+- `agent-factory` preserves its zero-extra-Go-dependency invariant (`stdlib` + `gopkg.in/yaml.v3`), implementing RS256 GitHub App JWT signing, HMAC-SHA256 session cookies, Cloudflare JWKS JWT verification, `archive/zip` receipt parsing, and atomic `DATA_DIR` persistence (`tmp` + `fsync` + `os.Rename`, plus monthly `audit/actions-YYYY-MM.ndjson`) in pure Go stdlib behind narrow interfaces.
+- Built-in GitHub OAuth requests identity-only scopes (never repo scopes), uses a 12-hour `HttpOnly; Secure; SameSite=Lax` cookie, and re-checks the configured `Viewer`/`Operator` allowlist on every request for immediate revocation; `cloudflare_access` mode cryptographically verifies JWT signature, `aud`, `exp`, and `email -> {github_login, role}` on every request to prevent direct `.fly.dev` origin bypass; loopback-only `--dev-auth-user` refuses to start unless `DEV_AUTH_ALLOW=true` and the bind address is loopback.
+- Private-repository hygiene stays fail-closed: Snack Pack Games keeps its real `dashboard.yaml` in a separate private ops/deploy repository loaded via `DASHBOARD_CONFIG_PATH` (public `agent-factory` ships only `examples/dashboard.example.yaml`), secrets and `ACTIONS_ENABLED` live strictly in environment/secret managers, the GitHub App installs on **Selected repositories**, `/healthz` leaks zero repo metadata, `/api/*` returns typed `observability/v1` DTOs with `Cache-Control: private, no-store` and secret redaction, and all non-`GET` `/api/*` routes enforce same-origin checks plus `X-Requested-With: agent-factory-dashboard`.
