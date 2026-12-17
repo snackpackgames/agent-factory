@@ -1,0 +1,3333 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Agent Factory Dashboard — UI Prototype (#27)</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    /* Semantic utility helpers layered on host theme variables (no :root overrides) */
+    .surface-bg { background-color: var(--background); color: var(--foreground); }
+    .surface-card { background-color: var(--card); border-color: var(--card-border); }
+    .surface-sidebar { background-color: var(--sidebar); border-color: var(--border); }
+    .surface-content { background-color: var(--content); border-color: var(--border); }
+    .text-muted { color: var(--muted-foreground); }
+    .border-subtle { border-color: var(--border); }
+    .border-card { border-color: var(--card-border); }
+
+    .tone-error { color: var(--error); background-color: color-mix(in srgb, var(--error) 14%, transparent); border-color: color-mix(in srgb, var(--error) 36%, transparent); }
+    .tone-warning { color: var(--warning); background-color: color-mix(in srgb, var(--warning) 14%, transparent); border-color: color-mix(in srgb, var(--warning) 36%, transparent); }
+    .tone-success { color: var(--success); background-color: color-mix(in srgb, var(--success) 14%, transparent); border-color: color-mix(in srgb, var(--success) 34%, transparent); }
+    .tone-info { color: var(--link); background-color: color-mix(in srgb, var(--link) 14%, transparent); border-color: color-mix(in srgb, var(--link) 34%, transparent); }
+    .tone-neutral { color: var(--muted-foreground); background-color: color-mix(in srgb, var(--muted-foreground) 12%, transparent); border-color: color-mix(in srgb, var(--muted-foreground) 28%, transparent); }
+
+    .bar-error { background-color: var(--error); }
+    .bar-warning { background-color: var(--warning); }
+    .bar-success { background-color: var(--success); }
+    .bar-info { background-color: var(--link); }
+    .bar-muted { background-color: var(--muted-foreground); }
+
+    .btn-primary { background-color: var(--primary); color: var(--primary-foreground); }
+    .btn-primary:hover { filter: brightness(1.08); }
+    .btn-secondary { background-color: var(--secondary); color: var(--secondary-foreground); border: 1px solid var(--border); }
+    .btn-secondary:hover { filter: brightness(1.06); }
+    .btn-danger { background-color: var(--error); color: var(--primary-foreground); }
+    .btn-danger:hover { filter: brightness(1.08); }
+
+    .dot-error { background-color: var(--error); }
+    .dot-warning { background-color: var(--warning); }
+    .dot-success { background-color: var(--success); }
+    .dot-neutral { background-color: var(--muted-foreground); }
+
+    .row-hover:hover { background-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+    .row-active { background-color: color-mix(in srgb, var(--primary) 12%, transparent); border-color: color-mix(in srgb, var(--primary) 40%, transparent); }
+
+    .proto-pill {
+      background-color: var(--foreground);
+      color: var(--background);
+      box-shadow: 0 10px 30px color-mix(in srgb, var(--foreground) 25%, transparent);
+    }
+    .proto-pill button:hover { opacity: 0.85; }
+    .tabular-nums { font-variant-numeric: tabular-nums; }
+  </style>
+</head>
+<body class="surface-bg antialiased m-0 p-0 min-h-screen pb-24">
+  <!--
+    PROTOTYPE PLAN (#27):
+    Three structurally distinct UI variants of the Agent Factory Multi-Repo & Per-Repo
+    Observability Dashboard, switchable via ?variant=A|B|C and the floating bottom bar:
+      - Variant A: Triage Feed & Table (linear vertical 10-second scan -> 4-section per-repo view)
+      - Variant B: Command Rail & Master-Detail Split (persistent repo rail + inbox/inspector + diagnostic drawer)
+      - Variant C: Compact Mission Board (high-density cross-repo automation matrix + 2-pane repo cockpit)
+    Seeded with real recent GitHub Actions, PR, issue, and routine data from snackpackgames/* (2026-12-14).
+  -->
+
+  <div id="app" class="min-h-screen"></div>
+  <div id="modal-root"></div>
+  <div id="drawer-root"></div>
+
+  <!-- Floating Prototype Switcher Bar (throwaway, hidden in prod) -->
+  <div class="fixed bottom-4 left-1/2 -translate-x-1/2 z-50 max-w-[96vw]">
+    <div class="proto-pill rounded-full px-3 py-1.5 flex flex-wrap items-center justify-center gap-2 text-xs font-medium">
+      <span class="uppercase tracking-wider opacity-70 font-semibold px-1 hidden sm:inline">Prototype #27</span>
+      <div class="flex items-center gap-1 border-r border-current/20 pr-2">
+        <button id="prev-variant" title="Previous variant (←)" class="px-2 py-1 rounded-full bg-current/10 cursor-pointer" aria-label="Previous variant">←</button>
+        <span id="variant-label" class="px-2 font-semibold whitespace-nowrap"></span>
+        <button id="next-variant" title="Next variant (→)" class="px-2 py-1 rounded-full bg-current/10 cursor-pointer" aria-label="Next variant">→</button>
+      </div>
+      <div class="flex items-center gap-1.5">
+        <button id="toggle-actions-mode" class="px-2.5 py-1 rounded-full bg-current/15 cursor-pointer whitespace-nowrap" title="Toggle between v1 read-only deep-link seam and v1.1+ guarded Safe Actions"></button>
+        <button id="toggle-budget-stress" class="px-2.5 py-1 rounded-full bg-current/15 cursor-pointer whitespace-nowrap" title="Toggle real Amber private Actions projection (87%) vs Red stress drill (94%)"></button>
+        <button id="open-audit-btn" class="px-2.5 py-1 rounded-full bg-current/15 cursor-pointer whitespace-nowrap hidden md:inline-block"></button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // =========================================================================
+    // SEED DATA — Real snackpackgames/* snapshot captured 2026-12-14 14:15 UTC
+    // =========================================================================
+    const SNAPSHOT_NOW = "2026-12-14T14:15:00Z";
+
+    const INITIAL_DATA = {
+      org: "snackpackgames",
+      orgPrivateBudgetLimitMin: 2000,
+      lastSweepAt: "2026-12-14T14:12:00Z",
+      repos: [
+        {
+          id: "ansible",
+          fullName: "snackpackgames/ansible",
+          visibility: "public",
+          role: "active",
+          health: "Degraded",
+          healthReasons: [
+            "Incomplete Run on implement (6.04M / 2.5M token cap)",
+            "Severe Cron Delay (+85m) on scheduled implement",
+            "2 open agent PRs have failing CI"
+          ],
+          hasAgentFactoryConfig: true,
+          hasRunReceipts: true,
+          providers: ["gemini-interactions", "claude-code-action"],
+          syncStates: {
+            github_actions: "ok",
+            github_queues: "ok",
+            github_config: "ok",
+            gemini_triggers: "not_configured",
+            receipt_artifacts: "ok"
+          },
+          privateActions: null,
+          usage24h: {
+            tokens: 268244,
+            apiUsd: 0.14,
+            subEquivUsd: 0.0,
+            unmeasuredRuns: 0
+          },
+          usage7d: {
+            tokens: 14568940,
+            apiUsd: 6.82,
+            subEquivUsd: 0.42,
+            unmeasuredRuns: 1
+          },
+          runSummary24h: { succeeded: 4, idleSkipped: 3, incomplete: 0, failed: 0, running: 0, cancelled: 0 },
+          runSummary7d: { succeeded: 18, idleSkipped: 8, incomplete: 2, failed: 0, running: 0, cancelled: 0 },
+          automations: [
+            {
+              id: "ansible/wayfinding/default",
+              name: "wayfinding",
+              provider: "gemini-interactions",
+              mode: "CI Receipt",
+              schedule: "0 1 * * * (09:17 UTC)",
+              nextTick: "in 19h 02m",
+              workflowState: "active",
+              latestOutcome: "Succeeded",
+              latestAt: "2026-12-14T00:57:04Z",
+              cronDelayMin: 0,
+              consecutiveFailures: 0,
+              model: "gemini-3.5-flash-lite",
+              budgetCap: "400k turn / 600k cumul.",
+              deepLink: "https://github.com/snackpackgames/ansible/actions/workflows/agent-factory.yml",
+              safeAction: {
+                type: "dispatch_workflow",
+                label: "Dispatch wayfinding",
+                workflow: "agent-factory.yml",
+                ref: "master",
+                fixedInputs: { command: "exec", automation: "wayfinding", respect_enabled: "true" },
+                runningConflict: false
+              }
+            },
+            {
+              id: "ansible/implement/default",
+              name: "implement",
+              provider: "gemini-interactions",
+              mode: "CI Receipt",
+              schedule: "0 2 * * * (10:17 UTC)",
+              nextTick: "in 20h 02m",
+              workflowState: "active",
+              latestOutcome: "Idle Skipped",
+              latestNonSkippedOutcome: "Succeeded",
+              latestAt: "2026-12-14T01:56:26Z",
+              cronDelayMin: 85,
+              cronDelayNote: "Last executed run #48925005016 delayed +85m",
+              consecutiveFailures: 0,
+              model: "gemini-3.5-flash-lite",
+              budgetCap: "400k turn / 2.5M cumul.",
+              deepLink: "https://github.com/snackpackgames/ansible/actions/workflows/agent-factory.yml",
+              safeAction: {
+                type: "dispatch_workflow",
+                label: "Dispatch implement",
+                workflow: "agent-factory.yml",
+                ref: "master",
+                fixedInputs: { command: "exec", automation: "implement", respect_enabled: "true" },
+                runningConflict: false
+              }
+            },
+            {
+              id: "ansible/pr-triage/gh",
+              name: "pr-triage",
+              provider: "claude-code-action",
+              mode: "CI Receipt",
+              schedule: "43 10,18 * * *",
+              nextTick: "in 4h 28m",
+              workflowState: "active",
+              latestOutcome: "Succeeded",
+              latestAt: "2026-12-14T05:16:02Z",
+              cronDelayMin: 11,
+              consecutiveFailures: 0,
+              model: "claude-sonnet",
+              budgetCap: "GitHub Actions",
+              deepLink: "https://github.com/snackpackgames/ansible/actions/workflows/pr-triage.yml",
+              safeAction: {
+                type: "dispatch_workflow",
+                label: "Dispatch pr-triage",
+                workflow: "pr-triage.yml",
+                ref: "master",
+                fixedInputs: {},
+                runningConflict: false
+              }
+            },
+            {
+              id: "ansible/agent-merge/gh",
+              name: "agent-merge",
+              provider: "github-actions",
+              mode: "Direct API",
+              schedule: "workflow_run (PR Triage)",
+              nextTick: "event-driven",
+              workflowState: "active",
+              latestOutcome: "Succeeded",
+              latestAt: "2026-12-14T05:17:10Z",
+              cronDelayMin: 0,
+              consecutiveFailures: 0,
+              model: "none",
+              budgetCap: "GitHub Actions",
+              deepLink: "https://github.com/snackpackgames/ansible/actions/workflows/agent-merge.yml",
+              safeAction: null
+            }
+          ],
+          mergeGate: [
+            {
+              number: 118,
+              title: "Build Web-safe synth-western AudioManager, AudioCueDB, offline placeholder synth pipeline, and WebAudio lifecycle",
+              branch: "feat/85-audio-manager",
+              bucket: "high_risk",
+              triageRule: "H1: policy or tooling file scripts/generate_placeholder_audio.py",
+              ciStatus: "failure",
+              ageHours: 58,
+              detectionSource: "agent-factory:result",
+              url: "https://github.com/snackpackgames/ansible/pull/118"
+            },
+            {
+              number: 117,
+              title: "Godot 3D: Graduate Variant A PS1 Hybrid Cuts camera rig, BattlePlaybackClock, and staggered 2-row swarm arena",
+              branch: "feat/95-ps1-hybrid-camera-arena-playback",
+              bucket: "high_risk",
+              triageRule: "H5: 29 files, 1,420 lines (exceeds 500-line limit)",
+              ciStatus: "failure",
+              ageHours: 82,
+              detectionSource: "agent-factory:result",
+              url: "https://github.com/snackpackgames/ansible/pull/117"
+            },
+            {
+              number: 116,
+              title: "[Prototype] Signal Mystic humanoid rig, WebGL2 4-bone skinning, mesh-join export & battle animation clips",
+              branch: "spike/100-signal-mystic-rig-prototype",
+              bucket: "high_risk",
+              triageRule: "H3: prototype branch requires human graduation review",
+              ciStatus: "success",
+              ageHours: 83,
+              detectionSource: "label:merge:high-risk",
+              url: "https://github.com/snackpackgames/ansible/pull/116"
+            },
+            {
+              number: 104,
+              title: "feat(ui): Implement ResponsiveLayout, SafeAreaFrame, LandscapeGuard, and responsive tests",
+              branch: "feat/84-responsive-layout-safe-area-guard",
+              bucket: "high_risk",
+              triageRule: "H5: 14 files, 890 lines",
+              ciStatus: "success",
+              ageHours: 109,
+              detectionSource: "agent-factory:result",
+              url: "https://github.com/snackpackgames/ansible/pull/104"
+            },
+            {
+              number: 103,
+              title: "feat(ui): Bundle typography, accessibility settings, pseudolocalization, and settings modal",
+              branch: "feat/83-typography-localization-accessibility",
+              bucket: "high_risk",
+              triageRule: "H5: 19 files, 1,104 lines",
+              ciStatus: "success",
+              ageHours: 136,
+              detectionSource: "agent-factory:result",
+              url: "https://github.com/snackpackgames/ansible/pull/103"
+            }
+          ],
+          readyQueue: [
+            { number: 88, title: "Build reusable responsive Starlight Ink layout shells for Star Map, Narrative Scene, Outpost Hub", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 153, url: "https://github.com/snackpackgames/ansible/issues/88" },
+            { number: 89, title: "Sim Core: Dynamic CTB Action-Value timeline, 5-chamber Cylinder AP, 11 statuses, Holo-Shield", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 96, url: "https://github.com/snackpackgames/ansible/issues/89" },
+            { number: 90, title: "Integrate 4-tier combat impact juice, MSDF vertical-lane popups, Drifter voices, edge vignettes", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 153, url: "https://github.com/snackpackgames/ansible/issues/90" },
+            { number: 95, title: "Godot 3D: Graduate Variant A PS1 Hybrid Cuts camera rig, BattlePlaybackClock, and staggered 2-row swarm arena", state: "claimed_active", assignees: [{ login: "brebory", isHuman: true }], linkedPr: 117, blockers: [], updatedHoursAgo: 82, url: "https://github.com/snackpackgames/ansible/issues/95" },
+            { number: 96, title: "Godot 3D & Touch Ergonomics: Direct 3D tap targeting, Aim Helper Pad, 5 target-mode previews", state: "blocked", assignees: [], blockers: [{ repo: "ansible", number: 95, title: "PS1 Hybrid Cuts camera rig", isCrossRepo: false }], updatedHoursAgo: 153, url: "https://github.com/snackpackgames/ansible/issues/96" },
+            { number: 98, title: "Integration: End-to-end Map #6 combat BattleEvent playback, audio pacing hooks, playtest verification", state: "blocked", assignees: [], blockers: [{ repo: "ansible", number: 97, title: "Godot Battle HUD & Session Flow", isCrossRepo: false }], updatedHoursAgo: 153, url: "https://github.com/snackpackgames/ansible/issues/98" }
+          ],
+          timeline: [
+            {
+              kind: "run",
+              id: "gh:snackpackgames/ansible:49218240355:1",
+              runNumber: "49218240355",
+              timestamp: "2026-12-14T05:17:10Z",
+              ageLabel: "9h ago",
+              windowDays: 1,
+              automation: "agent-merge",
+              provider: "github-actions",
+              outcome: "Succeeded",
+              cronDelayMin: 0,
+              duration: "10s",
+              tokens: null,
+              costLabel: "CI only",
+              linked: [{ label: "PR #103", url: "https://github.com/snackpackgames/ansible/pull/103" }],
+              url: "https://github.com/snackpackgames/ansible/actions/runs/49218240355",
+              diagnostics: {
+                summary: "Evaluated 5 open agent PRs; all labeled merge:high-risk — 0 auto-merged.",
+                receiptSource: "Direct GitHub Actions job status"
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/ansible:49218097380:1",
+              runNumber: "49218097380",
+              timestamp: "2026-12-14T05:16:02Z",
+              ageLabel: "9h ago",
+              windowDays: 1,
+              automation: "pr-triage",
+              provider: "claude-code-action",
+              outcome: "Succeeded",
+              cronDelayMin: 0,
+              duration: "1m 06s",
+              tokens: 34200,
+              costLabel: "est. $0.11 (SDK)",
+              linked: [{ label: "PR #103", url: "https://github.com/snackpackgames/ansible/pull/103" }],
+              url: "https://github.com/snackpackgames/ansible/actions/runs/49218097380",
+              diagnostics: {
+                summary: "Triaged PR #103 -> merge:high-risk (Rule H5: 19 files, 1,104 lines).",
+                receiptSource: "Run Receipt artifact (run-receipt.json)",
+                triageRule: "H5: diff exceeds 500-line low-risk threshold"
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/ansible:49217916781:1",
+              runNumber: "49217916781",
+              timestamp: "2026-12-14T05:14:39Z",
+              ageLabel: "9h ago",
+              windowDays: 1,
+              automation: "pr-triage",
+              provider: "claude-code-action",
+              outcome: "Idle Skipped",
+              cronDelayMin: 0,
+              duration: "1s",
+              tokens: 0,
+              costLabel: "$0.00",
+              linked: [],
+              url: "https://github.com/snackpackgames/ansible/actions/runs/49217916781",
+              diagnostics: {
+                summary: "Pre-flight skipped: triggered by push to master (not an untriaged PR).",
+                receiptSource: "GitHub Actions conclusion == skipped"
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/ansible:49195015181:1",
+              runNumber: "49195015181",
+              timestamp: "2026-12-14T01:56:26Z",
+              ageLabel: "12h ago",
+              windowDays: 1,
+              automation: "implement",
+              provider: "gemini-interactions",
+              outcome: "Idle Skipped",
+              cronDelayMin: 0,
+              duration: "15s",
+              tokens: 0,
+              costLabel: "$0.00",
+              linked: [],
+              url: "https://github.com/snackpackgames/ansible/actions/runs/49195015181",
+              diagnostics: {
+                summary: "Pre-flight (implement): 0 eligible open/unassigned/unblocked issues; skipping Gemini run ($0.00).",
+                receiptSource: "Run Receipt (agent_step skipped)"
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/ansible:49188377854:1",
+              runNumber: "49188377854",
+              timestamp: "2026-12-14T00:57:04Z",
+              ageLabel: "13h ago",
+              windowDays: 1,
+              automation: "wayfinding",
+              provider: "gemini-interactions",
+              outcome: "Succeeded",
+              cronDelayMin: 0,
+              duration: "9m 06s",
+              tokens: 268244,
+              costLabel: "est. $0.14 (table)",
+              linked: [{ label: "PR #91", url: "https://github.com/snackpackgames/ansible/pull/91" }],
+              interactionId: "v1_ChdIajhmYTZhQ0JjaVVtdGtQclotSDZBTRIXSGo4ZmE2YUNCY2lVbXRrUHJaLUg2QU0",
+              url: "https://github.com/snackpackgames/ansible/actions/runs/49188377854",
+              diagnostics: {
+                summary: "Completed in 36 steps on warm env b5b71328 (reused=true). 268,244 cumulative tokens (45% of 600k cap).",
+                receiptSource: "Run Receipt artifact (observability/v1)",
+                steps: 36,
+                envId: "b5b71328041717c9808f0fc88991c5ff",
+                inspectPayload: {
+                  interactionId: "v1_ChdIajhmYTZhQ0JjaVVtdGtQclotSDZBTRIXSGo4ZmE2YUNCY2lVbXRrUHJaLUg2QU0",
+                  status: "completed",
+                  model: "gemini-3.5-flash-lite",
+                  duration: "9m 06s",
+                  tokenBreakdown: { input: 214120, cached: 148900, output: 18424, thought: 35700, total: 268244, cap: 600000 },
+                  stepTrace: [
+                    { step: 1, tool: "shell", summary: "gh issue list --label wayfinder:research (found Map #30 handoff)", tokens: 14200, status: "ok" },
+                    { step: 14, tool: "file_edit", summary: "Wrote documentation/wayfinder/resolutions/map-30-ui-audio.md", tokens: 98400, status: "ok" },
+                    { step: 31, tool: "shell", summary: "bash scripts/test.sh --rust-only (all 42 tests passed)", tokens: 71300, status: "ok" },
+                    { step: 36, tool: "gh_pr", summary: "Updated PR #91 handoff checklist & posted resolution comment", tokens: 84344, status: "ok" }
+                  ]
+                }
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/ansible:49054214167:1",
+              runNumber: "49054214167",
+              timestamp: "2026-12-13T02:02:09Z",
+              ageLabel: "1d ago",
+              windowDays: 2,
+              automation: "implement",
+              provider: "gemini-interactions",
+              outcome: "Idle Skipped",
+              cronDelayMin: 2,
+              duration: "14s",
+              tokens: 0,
+              costLabel: "$0.00",
+              linked: [],
+              url: "https://github.com/snackpackgames/ansible/actions/runs/49054214167",
+              diagnostics: {
+                summary: "Pre-flight (implement): 0 eligible unblocked issues; skipping Gemini run ($0.00).",
+                receiptSource: "Run Receipt"
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/ansible:49049806360:1",
+              runNumber: "49049806360",
+              timestamp: "2026-12-13T01:12:10Z",
+              ageLabel: "1d ago",
+              windowDays: 2,
+              automation: "wayfinding",
+              provider: "gemini-interactions",
+              outcome: "Succeeded",
+              cronDelayMin: 12,
+              duration: "6m 53s",
+              tokens: 206303,
+              costLabel: "est. $0.11 (table)",
+              linked: [],
+              interactionId: "v1_ChdNZkVkYTdQakliYVdfdU1QamJ5dTRBWRIXTWZFZGE3UGpJYmFXX3VNUGpieXU0QVk",
+              url: "https://github.com/snackpackgames/ansible/actions/runs/49049806360",
+              diagnostics: {
+                summary: "Completed in 29 steps on warm env b5b71328. 206,303 cumulative tokens.",
+                receiptSource: "Run Receipt artifact",
+                steps: 29
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/ansible:48925005016:1",
+              runNumber: "48925005016",
+              timestamp: "2026-12-12T03:25:26Z",
+              ageLabel: "2d ago",
+              windowDays: 3,
+              automation: "implement",
+              provider: "gemini-interactions",
+              outcome: "Succeeded",
+              cronDelayMin: 85,
+              duration: "29m 16s",
+              tokens: 2056945,
+              costLabel: "est. $1.04 (table)",
+              linked: [{ label: "PR #118", url: "https://github.com/snackpackgames/ansible/pull/118" }],
+              interactionId: "v1_Chc4YjRjYTdMNENlemxpTE1QcnFXWjZRWRIXOGI0Y2E3TDRDZXpsaUxNUHJxV1o2UVk",
+              url: "https://github.com/snackpackgames/ansible/actions/runs/48925005016",
+              diagnostics: {
+                summary: "Succeeded after +85m GitHub Actions cron delay. Built AudioManager & placeholder synth generator in 129 steps (2.06M / 2.5M cap). Opened PR #118.",
+                receiptSource: "Run Receipt artifact",
+                steps: 129,
+                inspectPayload: {
+                  interactionId: "v1_Chc4YjRjYTdMNENlemxpTE1QcnFXWjZRWRIXOGI0Y2E3TDRDZXpsaUxNUHJxV1o2UVk",
+                  status: "completed",
+                  model: "gemini-3.5-flash-lite",
+                  duration: "29m 16s",
+                  tokenBreakdown: { input: 1620400, cached: 1290100, output: 194545, thought: 242000, total: 2056945, cap: 2500000 },
+                  stepTrace: [
+                    { step: 1, tool: "shell", summary: "Claimed #85 and inspected client/audio/ layout", tokens: 38200, status: "ok" },
+                    { step: 64, tool: "file_edit", summary: "Implemented AudioManager, AudioCueDB, and generate_placeholder_audio.py", tokens: 941000, status: "ok" },
+                    { step: 118, tool: "shell", summary: "Ran scripts/test.sh (Rust + WASM + Go green; Godot skipped in sandbox)", tokens: 712400, status: "ok" },
+                    { step: 129, tool: "gh_pr", summary: "Opened PR #118 (later flagged H1 by pr-triage)", tokens: 365345, status: "ok" }
+                  ]
+                }
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/ansible:47948224303:1",
+              runNumber: "47948224303",
+              timestamp: "2026-12-07T23:50:37Z",
+              ageLabel: "6d ago",
+              windowDays: 7,
+              automation: "implement",
+              provider: "gemini-interactions",
+              outcome: "Incomplete",
+              cronDelayMin: 17,
+              duration: "29m 58s",
+              tokens: 6043389,
+              costLabel: "est. $3.18 (table)",
+              linked: [{ label: "Issue #89", url: "https://github.com/snackpackgames/ansible/issues/89" }],
+              interactionId: "v1_ChdpRVlYYV9tNUY4Q08wUEVQeHJxNzBRURIXaUVZWGFfbTVGOENPMFBFUHhycTcwUVE",
+              url: "https://github.com/snackpackgames/ansible/actions/runs/47948224303",
+              rerunAction: {
+                type: "rerun_failed_jobs",
+                label: "Re-run failed job",
+                runId: "47948224303",
+                workflow: "agent-factory.yml"
+              },
+              diagnostics: {
+                summary: "Hit cumulative token & wall-time cap (status=incomplete after 29m 58s / 189 steps). Not a crash — agent exhausted budget mid-verification.",
+                capReason: "total tokens 6,043,389 exceeded max_cumulative_tokens 2,500,000 (reported after completion) + 1800s timeout",
+                failedStep: "Run agent-factory exec (exit code 1)",
+                receiptSource: "Run Receipt + Gemini Interactions API",
+                steps: 189,
+                inspectPayload: {
+                  interactionId: "v1_ChdpRVlYYV9tNUY4Q08wUEVQeHJxNzBRURIXaUVZWGFfbTVGOENPMFBFUHhycTcwUVE",
+                  status: "incomplete",
+                  model: "gemini-3.5-flash-lite",
+                  duration: "29m 58s (limit 30m 00s)",
+                  capWarning: "total tokens 6,043,389 exceeded max_cumulative_tokens 2,500,000 (241% of cap)",
+                  tokenBreakdown: { input: 4912000, cached: 3820000, output: 418389, thought: 713000, total: 6043389, cap: 2500000 },
+                  stepTrace: [
+                    { step: 1, tool: "shell", summary: "Read #89 spec & sim-core/src/combat/turn.rs", tokens: 62400, status: "ok" },
+                    { step: 74, tool: "file_edit", summary: "Implemented CTB Action-Value timeline & 5-chamber Cylinder AP", tokens: 1640000, status: "ok" },
+                    { step: 141, tool: "shell", summary: "cargo test --all-targets (3 failing borrow-checker / status tests — entered retry loop)", tokens: 2480000, status: "warn" },
+                    { step: 189, tool: "system", summary: "Terminated with status=incomplete at 1798s before opening PR", tokens: 1860989, status: "incomplete" }
+                  ]
+                }
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/ansible:47405050933:1",
+              runNumber: "47405050933",
+              timestamp: "2026-12-04T19:07:54Z",
+              ageLabel: "10d ago",
+              windowDays: 14,
+              automation: "implement",
+              provider: "gemini-interactions",
+              outcome: "Incomplete",
+              cronDelayMin: 5,
+              duration: "26m 20s",
+              tokens: 5905255,
+              costLabel: "est. $3.09 (table)",
+              linked: [],
+              interactionId: "v1_Chd5UThUYTl5ek45ZUEwUEVQMzgyeDhRMBIXeVE4VGE5eXpOOWVBMFBFUDM4Mng4UTA",
+              url: "https://github.com/snackpackgames/ansible/actions/runs/47405050933",
+              diagnostics: {
+                summary: "Hit cumulative token cap (5,905,255 / 2,500,000) across 159 steps.",
+                capReason: "total tokens 5,905,255 exceeded max_cumulative_tokens 2,500,000",
+                receiptSource: "Run Receipt + Gemini Interactions API",
+                steps: 159,
+                inspectPayload: {
+                  interactionId: "v1_Chd5UThUYTl5ek45ZUEwUEVQMzgyeDhRMBIXeVE4VGE5eXpOOWVBMFBFUDM4Mng4UTA",
+                  status: "incomplete",
+                  model: "gemini-3.5-flash-lite",
+                  duration: "26m 20s",
+                  capWarning: "total tokens 5,905,255 exceeded max_cumulative_tokens 2,500,000 (236% of cap)",
+                  tokenBreakdown: { input: 4780000, cached: 3650000, output: 395255, thought: 730000, total: 5905255, cap: 2500000 },
+                  stepTrace: [
+                    { step: 1, tool: "shell", summary: "Workspace check & wasm32 build verification", tokens: 88000, status: "ok" },
+                    { step: 112, tool: "shell", summary: "Godot headless test loop printed verbose scene logs", tokens: 3420000, status: "warn" },
+                    { step: 159, tool: "system", summary: "Stopped with status=incomplete", tokens: 2397255, status: "incomplete" }
+                  ]
+                }
+              }
+            }
+          ]
+        },
+
+        // =====================================================================
+        // FIBER — Private repo, Claude Code Cloud /schedule + GH Actions
+        // =====================================================================
+        {
+          id: "fiber",
+          fullName: "snackpackgames/fiber",
+          visibility: "private",
+          role: "active",
+          health: "Degraded",
+          healthReasons: [
+            "Stuck Issue #1583 assigned to @brebory for 25h with 0 PRs",
+            "Side-Effect-Only Automation 'Daily Wayfinding' is Quiet (Unobserved)",
+            "Severe Cron Delay (+4h 36m) on pr-triage",
+            "Private Actions projected at 87% of 2,000 min/mo Free cap"
+          ],
+          hasAgentFactoryConfig: false,
+          hasRunReceipts: false,
+          providers: ["claude-code-schedule", "claude-code-action"],
+          syncStates: {
+            github_actions: "ok",
+            github_queues: "ok",
+            github_config: "not_configured",
+            gemini_triggers: "not_configured",
+            receipt_artifacts: "not_configured"
+          },
+          privateActions: {
+            actualMin: 1412,
+            agentMin: 318,
+            otherCiMin: 1094,
+            projectedMin: 1740,
+            stressActualMin: 1738,
+            stressProjectedMin: 1890,
+            earlyMonthSuppressed: false
+          },
+          usage24h: {
+            tokens: null,
+            apiUsd: 0.0,
+            subEquivUsd: 0.0,
+            unmeasuredRuns: 2
+          },
+          usage7d: {
+            tokens: null,
+            apiUsd: 0.0,
+            subEquivUsd: 0.0,
+            unmeasuredRuns: 11
+          },
+          runSummary24h: { succeeded: 2, idleSkipped: 5, incomplete: 0, failed: 0, running: 0, cancelled: 0, sideEffects: 3 },
+          runSummary7d: { succeeded: 12, idleSkipped: 34, incomplete: 0, failed: 0, running: 0, cancelled: 0, sideEffects: 14 },
+          automations: [
+            {
+              id: "fiber/pickup/claude-schedule",
+              name: "Fiber: Daily Issue Pickup",
+              provider: "claude-code-schedule",
+              mode: "Side-effect only",
+              schedule: "02:12 & 08:12 ET",
+              nextTick: "in 6h 57m",
+              workflowState: "side_effect_ok",
+              latestOutcome: null,
+              sideEffectStatus: "Observed 5h ago (PR #1685)",
+              quietUnobserved: false,
+              latestAt: "2026-12-14T09:01:38Z",
+              cronDelayMin: null,
+              consecutiveFailures: null,
+              model: "Opus 5.5 (Subscription)",
+              budgetCap: "Claude subscription (n/a)",
+              deepLink: "https://claude.ai/code/routines",
+              safeAction: null
+            },
+            {
+              id: "fiber/wayfinding/claude-schedule",
+              name: "Fiber: Daily Wayfinding",
+              provider: "claude-code-schedule",
+              mode: "Side-effect only",
+              schedule: "07:08 ET (daily)",
+              nextTick: "in 21h 53m",
+              workflowState: "quiet_unobserved",
+              latestOutcome: null,
+              sideEffectStatus: "Quiet (Unobserved) — 0 activity across 2 missed intervals; 3 open tickets in fiber-ideas",
+              quietUnobserved: true,
+              latestAt: "2026-12-11T12:14:00Z",
+              cronDelayMin: null,
+              consecutiveFailures: null,
+              model: "Opus 5.5 (Subscription)",
+              budgetCap: "Claude subscription (n/a)",
+              deepLink: "https://claude.ai/code/routines",
+              safeAction: null
+            },
+            {
+              id: "fiber/fixup/claude-schedule",
+              name: "Fiber: PR Fix-up",
+              provider: "claude-code-schedule",
+              mode: "Side-effect only",
+              schedule: "03:12 & 09:12 ET",
+              nextTick: "in 7h 57m",
+              workflowState: "side_effect_ok",
+              latestOutcome: null,
+              sideEffectStatus: "Observed 3h ago (PR #1686)",
+              quietUnobserved: false,
+              latestAt: "2026-12-14T11:34:10Z",
+              cronDelayMin: null,
+              consecutiveFailures: null,
+              model: "Opus 5.5 (Subscription)",
+              budgetCap: "Claude subscription (n/a)",
+              deepLink: "https://claude.ai/code/routines",
+              safeAction: null
+            },
+            {
+              id: "fiber/pr-triage/gh",
+              name: "pr-triage",
+              provider: "claude-code-action",
+              mode: "No receipt",
+              schedule: "30 2,17 * * * (02:30 & 17:30 UTC)",
+              nextTick: "in 3h 15m",
+              workflowState: "active",
+              latestOutcome: "Succeeded",
+              latestAt: "2026-12-14T07:06:27Z",
+              cronDelayMin: 276,
+              cronDelayNote: "Scheduled 02:30 UTC, started 07:06 UTC (+4h 36m)",
+              consecutiveFailures: 0,
+              model: "Sonnet 5.5 (No receipt)",
+              budgetCap: "Private Actions (~4m/run)",
+              deepLink: "https://github.com/snackpackgames/fiber/actions/workflows/pr-triage.yml",
+              safeAction: {
+                type: "dispatch_workflow",
+                label: "Dispatch pr-triage",
+                workflow: "pr-triage.yml",
+                ref: "main",
+                fixedInputs: {},
+                runningConflict: false,
+                spendIncurringPrivateActions: true
+              }
+            },
+            {
+              id: "fiber/agent-merge/gh",
+              name: "agent-merge",
+              provider: "github-actions",
+              mode: "Direct API",
+              schedule: "workflow_run (pr-triage)",
+              nextTick: "event-driven",
+              workflowState: "active",
+              latestOutcome: "Succeeded",
+              latestAt: "2026-12-14T07:08:46Z",
+              cronDelayMin: 0,
+              consecutiveFailures: 0,
+              model: "none",
+              budgetCap: "Private Actions (~0.3m/run)",
+              deepLink: "https://github.com/snackpackgames/fiber/actions/workflows/agent-merge.yml",
+              safeAction: null
+            },
+            {
+              id: "fiber/factory-metrics/gh",
+              name: "factory-metrics",
+              provider: "github-actions",
+              mode: "Direct API",
+              schedule: "Mon 07:23 ET",
+              nextTick: "in 6d 17h",
+              workflowState: "active",
+              latestOutcome: "Succeeded",
+              latestAt: "2026-12-08T02:16:47Z",
+              cronDelayMin: 0,
+              consecutiveFailures: 0,
+              model: "none (deterministic)",
+              budgetCap: "Weekly report link",
+              deepLink: "https://github.com/snackpackgames/fiber/issues?q=is%3Aissue+label%3Afactory-metrics",
+              safeAction: null
+            }
+          ],
+          mergeGate: [
+            {
+              number: 1686,
+              title: "fix(player): keep wall contact while wall sliding",
+              branch: "fix/wall-slide-keeps-wall-contact",
+              bucket: "low_risk",
+              triageRule: "L1: localized fix, 2 files / 38 lines, tests green",
+              ciStatus: "success",
+              ageHours: 3,
+              detectionSource: "label:agent-authored",
+              url: "https://github.com/snackpackgames/fiber/pull/1686"
+            },
+            {
+              number: 1685,
+              title: "feat(combat): weapon/spell source tags on emblem attacks (#1679)",
+              branch: "fix/1679-emblem-weapon-spell-tags",
+              bucket: "untriaged",
+              triageRule: "Awaiting next pr-triage run (opened after 07:06 UTC sweep)",
+              ciStatus: "success",
+              ageHours: 5,
+              detectionSource: "agent-provenance v1 (pickup)",
+              url: "https://github.com/snackpackgames/fiber/pull/1685"
+            },
+            {
+              number: 1684,
+              title: "feat(network): combat outcomes as host decisions (#1576)",
+              branch: "feature/1576-combat-outcome-host-decisions",
+              bucket: "untriaged",
+              triageRule: "Awaiting next pr-triage run (touches network/)",
+              ciStatus: "success",
+              ageHours: 7,
+              detectionSource: "agent-provenance v1 (pickup)",
+              url: "https://github.com/snackpackgames/fiber/pull/1684"
+            },
+            {
+              number: 1676,
+              title: "feat(wheel): operation panel framework and Expand panel (#1609)",
+              branch: "feature/1609-wheel-panel-framework-expand",
+              bucket: "high_risk",
+              triageRule: "H5: 12 files, 770 lines (limits 25 files, 500 lines)",
+              ciStatus: "success",
+              ageHours: 31,
+              detectionSource: "agent-provenance v1 (pickup)",
+              url: "https://github.com/snackpackgames/fiber/pull/1676"
+            },
+            {
+              number: 1668,
+              title: "feat(audio): fire ornaments from a per-section shuffle bag (#1104)",
+              branch: "feature/1104-ornament-shuffle-bag",
+              bucket: "high_risk",
+              triageRule: "H5: 9 files, 612 lines",
+              ciStatus: "success",
+              ageHours: 45,
+              detectionSource: "label:agent-authored",
+              url: "https://github.com/snackpackgames/fiber/pull/1668"
+            },
+            {
+              number: 1657,
+              title: "fix(input): clicking an interactable no longer swings an attack (#1655)",
+              branch: "feature/1655-click-bounds-interact",
+              bucket: "high_risk",
+              triageRule: "H2: touches network/ multiplayer path",
+              ciStatus: "success",
+              ageHours: 121,
+              detectionSource: "label:agent-authored",
+              url: "https://github.com/snackpackgames/fiber/pull/1657"
+            }
+          ],
+          readyQueue: [
+            {
+              number: 1583,
+              title: "Zone entry on the host-decision seam",
+              state: "stuck",
+              assignees: [{ login: "brebory", isHuman: true }],
+              linkedPr: null,
+              blockers: [],
+              updatedHoursAgo: 25,
+              url: "https://github.com/snackpackgames/fiber/issues/1583",
+              safeAction: {
+                type: "unassign_stuck_issue",
+                label: "Unassign Stuck Issue",
+                issueNumber: 1583,
+                assignees: [{ login: "brebory", isHuman: true }],
+                staleHours: 25,
+                linkedOpenPrs: 0
+              }
+            },
+            {
+              number: 1575,
+              title: "Pickups as host decisions",
+              state: "blocked",
+              assignees: [],
+              blockers: [{ repo: "fiber-ideas", number: 173, title: "Two-peer network test harness", isCrossRepo: true }],
+              updatedHoursAgo: 310,
+              url: "https://github.com/snackpackgames/fiber/issues/1575"
+            },
+            { number: 1610, title: "Wheel phase 4: Spinner panels (Craft, Slot)", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 284, url: "https://github.com/snackpackgames/fiber/issues/1610" },
+            { number: 1611, title: "Wheel phase 5: Measurer panels (Reroll, Upgrade)", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 284, url: "https://github.com/snackpackgames/fiber/issues/1611" },
+            { number: 1612, title: "Wheel phase 6: Cutter panels (Salvage, Unslot, Copy)", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 284, url: "https://github.com/snackpackgames/fiber/issues/1612" },
+            { number: 1679, title: "Add AttackTag.WEAPON/SPELL source tags to emblem attack data", state: "claimed_active", assignees: [{ login: "Beznus", isHuman: true }], linkedPr: 1685, blockers: [], updatedHoursAgo: 5, url: "https://github.com/snackpackgames/fiber/issues/1679" }
+          ],
+          timeline: [
+            {
+              kind: "side_effect",
+              id: "gh-effect:snackpackgames/fiber:pr_opened:1686",
+              timestamp: "2026-12-14T11:34:10Z",
+              ageLabel: "2h 40m ago",
+              windowDays: 1,
+              automation: "Fiber: PR Fix-up",
+              provider: "claude-code-schedule",
+              effectKind: "PR Opened",
+              subject: "PR #1686 — fix(player): keep wall contact while wall sliding",
+              costLabel: "Subscription (n/a)",
+              linked: [{ label: "PR #1686", url: "https://github.com/snackpackgames/fiber/pull/1686" }],
+              url: "https://github.com/snackpackgames/fiber/pull/1686",
+              diagnostics: {
+                summary: "Observed Side Effect from Side-Effect-Only Automation (claude-code-schedule). No Run Outcome or token tally is fabricated.",
+                receiptSource: "GitHub provenance matcher (agent-authored)"
+              }
+            },
+            {
+              kind: "side_effect",
+              id: "gh-effect:snackpackgames/fiber:pr_opened:1685",
+              timestamp: "2026-12-14T09:01:38Z",
+              ageLabel: "5h 13m ago",
+              windowDays: 1,
+              automation: "Fiber: Daily Issue Pickup",
+              provider: "claude-code-schedule",
+              effectKind: "PR Opened",
+              subject: "PR #1685 — feat(combat): weapon/spell source tags on emblem attacks (#1679)",
+              costLabel: "Subscription (n/a)",
+              linked: [{ label: "PR #1685", url: "https://github.com/snackpackgames/fiber/pull/1685" }, { label: "#1679", url: "https://github.com/snackpackgames/fiber/issues/1679" }],
+              url: "https://github.com/snackpackgames/fiber/pull/1685",
+              diagnostics: {
+                summary: "Matched via <!-- agent-provenance v1 routine=pickup -->. Excluded from direct Run counts.",
+                receiptSource: "GitHub provenance matcher"
+              }
+            },
+            {
+              kind: "side_effect",
+              id: "gh-effect:snackpackgames/fiber:pr_opened:1684",
+              timestamp: "2026-12-14T07:18:57Z",
+              ageLabel: "6h 56m ago",
+              windowDays: 1,
+              automation: "Fiber: Daily Issue Pickup",
+              provider: "claude-code-schedule",
+              effectKind: "PR Opened",
+              subject: "PR #1684 — feat(network): combat outcomes as host decisions (#1576)",
+              costLabel: "Subscription (n/a)",
+              linked: [{ label: "PR #1684", url: "https://github.com/snackpackgames/fiber/pull/1684" }, { label: "#1576", url: "https://github.com/snackpackgames/fiber/issues/1576" }],
+              url: "https://github.com/snackpackgames/fiber/pull/1684",
+              diagnostics: {
+                summary: "Observed Side Effect from morning pickup slot (02:12 ET).",
+                receiptSource: "GitHub provenance matcher"
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/fiber:49232738809:1",
+              runNumber: "49232738809",
+              timestamp: "2026-12-14T07:08:46Z",
+              ageLabel: "7h ago",
+              windowDays: 1,
+              automation: "agent-merge",
+              provider: "github-actions",
+              outcome: "Succeeded",
+              cronDelayMin: 0,
+              duration: "11s",
+              tokens: null,
+              costLabel: "1m Actions",
+              linked: [{ label: "PR #1682", url: "https://github.com/snackpackgames/fiber/pull/1682" }],
+              url: "https://github.com/snackpackgames/fiber/actions/runs/49232738809",
+              diagnostics: {
+                summary: "Auto-merged low-risk PRs #1681, #1682 after green CI and triage verdict.",
+                receiptSource: "Direct GitHub Actions"
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/fiber:49232424971:1",
+              runNumber: "49232424971",
+              timestamp: "2026-12-14T07:06:27Z",
+              ageLabel: "7h ago",
+              windowDays: 1,
+              automation: "pr-triage",
+              provider: "claude-code-action",
+              outcome: "Succeeded",
+              cronDelayMin: 276,
+              duration: "2m 17s",
+              tokens: null,
+              costLabel: "No receipt (3m Actions)",
+              linked: [{ label: "PR #1676", url: "https://github.com/snackpackgames/fiber/pull/1676" }],
+              url: "https://github.com/snackpackgames/fiber/actions/runs/49232424971",
+              diagnostics: {
+                summary: "Succeeded, but GitHub Actions delayed the 02:30 UTC cron tick by +4h 36m (started 07:06 UTC). No Run Receipt emitted yet.",
+                receiptSource: "Direct GitHub Actions (uninstrumented)"
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/fiber:49278507566:1",
+              runNumber: "49278507566",
+              timestamp: "2026-12-14T11:44:10Z",
+              ageLabel: "2h 30m ago",
+              windowDays: 1,
+              automation: "claude-mention",
+              provider: "claude-code-action",
+              outcome: "Idle Skipped",
+              cronDelayMin: 0,
+              duration: "9s",
+              tokens: 0,
+              costLabel: "$0.00",
+              linked: [],
+              url: "https://github.com/snackpackgames/fiber/actions/runs/49278507566",
+              diagnostics: {
+                summary: "Issue event had no @claude mention; workflow exited cleanly at pre-flight.",
+                receiptSource: "GitHub Actions conclusion == skipped"
+              }
+            },
+            {
+              kind: "run",
+              id: "gh:snackpackgames/fiber:49079287661:1",
+              runNumber: "49079287661",
+              timestamp: "2026-12-13T06:57:35Z",
+              ageLabel: "1d ago",
+              windowDays: 2,
+              automation: "pr-triage",
+              provider: "claude-code-action",
+              outcome: "Succeeded",
+              cronDelayMin: 267,
+              duration: "1m 41s",
+              tokens: null,
+              costLabel: "No receipt (2m Actions)",
+              linked: [{ label: "PR #1676", url: "https://github.com/snackpackgames/fiber/pull/1676" }],
+              url: "https://github.com/snackpackgames/fiber/actions/runs/49079287661",
+              diagnostics: {
+                summary: "Classified PR #1676 as merge:high-risk (Rule H5: 12 files, 770 lines). Cron delayed +4h 27m.",
+                receiptSource: "Direct GitHub Actions (uninstrumented)"
+              }
+            }
+          ]
+        },
+
+        // =====================================================================
+        // RUBBLEY — Public repo, Broken state (disabled_inactivity on pr-triage)
+        // =====================================================================
+        {
+          id: "Rubbley",
+          fullName: "snackpackgames/Rubbley",
+          visibility: "public",
+          role: "active",
+          health: "Broken",
+          healthReasons: [
+            "Workflow pr-triage is disabled_inactivity on GitHub Actions",
+            "8 unblocked ready-for-agent issues queued"
+          ],
+          hasAgentFactoryConfig: false,
+          hasRunReceipts: false,
+          providers: ["claude-code-schedule", "claude-code-action"],
+          syncStates: {
+            github_actions: "ok",
+            github_queues: "ok",
+            github_config: "not_configured",
+            gemini_triggers: "not_configured",
+            receipt_artifacts: "not_configured"
+          },
+          privateActions: null,
+          usage24h: { tokens: null, apiUsd: 0.0, subEquivUsd: 0.0, unmeasuredRuns: 0 },
+          usage7d: { tokens: null, apiUsd: 0.0, subEquivUsd: 0.0, unmeasuredRuns: 2 },
+          runSummary24h: { succeeded: 0, idleSkipped: 0, incomplete: 0, failed: 1, running: 0, cancelled: 0, sideEffects: 1 },
+          runSummary7d: { succeeded: 4, idleSkipped: 2, incomplete: 0, failed: 1, running: 0, cancelled: 0, sideEffects: 3 },
+          automations: [
+            {
+              id: "Rubbley/pr-triage/gh",
+              name: "pr-triage",
+              provider: "claude-code-action",
+              mode: "No receipt",
+              schedule: "30 10,19 * * *",
+              nextTick: "paused (disabled_inactivity)",
+              workflowState: "disabled_inactivity",
+              latestOutcome: "Failed",
+              latestAt: "2026-12-14T10:32:10Z",
+              cronDelayMin: 2,
+              consecutiveFailures: 2,
+              model: "Sonnet 5.5",
+              budgetCap: "Public Actions (free)",
+              deepLink: "https://github.com/snackpackgames/Rubbley/actions/workflows/pr-triage.yml",
+              safeAction: {
+                type: "reenable_workflow",
+                label: "Re-enable workflow",
+                workflow: "pr-triage.yml",
+                workflowState: "disabled_inactivity"
+              }
+            },
+            {
+              id: "Rubbley/pickup/claude-schedule",
+              name: "Rubbley: Daily Issue Pickup",
+              provider: "claude-code-schedule",
+              mode: "Side-effect only",
+              schedule: "04:12 ET",
+              nextTick: "in 18h 57m",
+              workflowState: "side_effect_ok",
+              latestOutcome: null,
+              sideEffectStatus: "Observed 3h 50m ago (PR #226)",
+              quietUnobserved: false,
+              latestAt: "2026-12-14T10:25:08Z",
+              cronDelayMin: null,
+              consecutiveFailures: null,
+              model: "Opus 5.5 (Subscription)",
+              budgetCap: "Claude subscription (n/a)",
+              deepLink: "https://claude.ai/code/routines",
+              safeAction: null
+            },
+            {
+              id: "Rubbley/wayfinding/claude-schedule",
+              name: "Rubbley: Daily Wayfinding",
+              provider: "claude-code-schedule",
+              mode: "Side-effect only",
+              schedule: "05:08 ET",
+              nextTick: "in 19h 53m",
+              workflowState: "side_effect_ok",
+              latestOutcome: null,
+              sideEffectStatus: "Observed 2h ago (issues #235–#242)",
+              quietUnobserved: false,
+              latestAt: "2026-12-14T12:04:49Z",
+              cronDelayMin: null,
+              consecutiveFailures: null,
+              model: "Opus 5.5 (Subscription)",
+              budgetCap: "Claude subscription (n/a)",
+              deepLink: "https://claude.ai/code/routines",
+              safeAction: null
+            }
+          ],
+          mergeGate: [
+            {
+              number: 226,
+              title: "prototype: Free, Rings and Kept collectible Orbits (#120)",
+              branch: "prototype/120-collectible-orbits",
+              bucket: "untriaged",
+              triageRule: "Untriaged — pr-triage workflow disabled_inactivity",
+              ciStatus: "success",
+              ageHours: 4,
+              detectionSource: "label:agent-authored",
+              url: "https://github.com/snackpackgames/Rubbley/pull/226"
+            }
+          ],
+          readyQueue: [
+            { number: 235, title: "Floating Faces: the face on screen", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 2, url: "https://github.com/snackpackgames/Rubbley/issues/235" },
+            { number: 236, title: "Floating Faces: drift, bobble and Spin roll", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 2, url: "https://github.com/snackpackgames/Rubbley/issues/236" },
+            { number: 237, title: "Reaction wiring: gameplay signals and contact reporting", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 2, url: "https://github.com/snackpackgames/Rubbley/issues/237" },
+            { number: 238, title: "Reaction wiring: Capture tracking", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 2, url: "https://github.com/snackpackgames/Rubbley/issues/238" }
+          ],
+          timeline: [
+            {
+              kind: "run",
+              id: "gh:snackpackgames/Rubbley:49265001122:1",
+              runNumber: "49265001122",
+              timestamp: "2026-12-14T10:32:10Z",
+              ageLabel: "3h 43m ago",
+              windowDays: 1,
+              automation: "pr-triage",
+              provider: "claude-code-action",
+              outcome: "Failed",
+              cronDelayMin: 2,
+              duration: "14s",
+              tokens: null,
+              costLabel: "No receipt",
+              linked: [{ label: "PR #226", url: "https://github.com/snackpackgames/Rubbley/pull/226" }],
+              url: "https://github.com/snackpackgames/Rubbley/actions/workflows/pr-triage.yml",
+              diagnostics: {
+                summary: "Workflow entered disabled_inactivity after 60d without default-branch workflow edits; scheduled triage halted.",
+                failedStep: "GitHub Actions scheduler (state: disabled_inactivity)",
+                receiptSource: "Direct GitHub Actions API"
+              }
+            },
+            {
+              kind: "side_effect",
+              id: "gh-effect:snackpackgames/Rubbley:pr_opened:226",
+              timestamp: "2026-12-14T10:25:08Z",
+              ageLabel: "3h 50m ago",
+              windowDays: 1,
+              automation: "Rubbley: Daily Issue Pickup",
+              provider: "claude-code-schedule",
+              effectKind: "PR Opened",
+              subject: "PR #226 — prototype: Free, Rings and Kept collectible Orbits (#120)",
+              costLabel: "Subscription (n/a)",
+              linked: [{ label: "PR #226", url: "https://github.com/snackpackgames/Rubbley/pull/226" }],
+              url: "https://github.com/snackpackgames/Rubbley/pull/226",
+              diagnostics: {
+                summary: "Observed Side Effect from Claude Code /schedule.",
+                receiptSource: "GitHub label agent-authored"
+              }
+            }
+          ]
+        },
+
+        // =====================================================================
+        // AGENT-FACTORY — Healthy public repo
+        // =====================================================================
+        {
+          id: "agent-factory",
+          fullName: "snackpackgames/agent-factory",
+          visibility: "public",
+          role: "active",
+          health: "Healthy",
+          healthReasons: ["All workflows healthy; 1 CI run currently queued/running"],
+          hasAgentFactoryConfig: true,
+          hasRunReceipts: true,
+          providers: ["gemini-triggers"],
+          syncStates: {
+            github_actions: "ok",
+            github_queues: "ok",
+            github_config: "ok",
+            gemini_triggers: "ok",
+            receipt_artifacts: "ok"
+          },
+          privateActions: null,
+          usage24h: { tokens: 12400, apiUsd: 0.01, subEquivUsd: 0.0, unmeasuredRuns: 0 },
+          usage7d: { tokens: 84200, apiUsd: 0.05, subEquivUsd: 0.0, unmeasuredRuns: 0 },
+          runSummary24h: { succeeded: 4, idleSkipped: 1, incomplete: 0, failed: 0, running: 1, cancelled: 0 },
+          runSummary7d: { succeeded: 16, idleSkipped: 5, incomplete: 0, failed: 0, running: 1, cancelled: 0 },
+          automations: [
+            {
+              id: "agent-factory/schema-watch/gemini-triggers",
+              name: "schema-watch",
+              provider: "gemini-triggers",
+              mode: "Direct API",
+              schedule: "0 6 * * *",
+              nextTick: "in 15h 45m",
+              workflowState: "active",
+              latestOutcome: "Running",
+              latestAt: "2026-12-14T14:12:25Z",
+              cronDelayMin: 0,
+              consecutiveFailures: 0,
+              model: "gemini-3.5-flash-lite",
+              budgetCap: "200k turn",
+              deepLink: "https://github.com/snackpackgames/agent-factory/actions",
+              safeAction: {
+                type: "dispatch_workflow",
+                label: "Fire Gemini trigger",
+                workflow: "schema-watch",
+                ref: "main",
+                fixedInputs: {},
+                runningConflict: true
+              }
+            }
+          ],
+          mergeGate: [],
+          readyQueue: [],
+          timeline: [
+            {
+              kind: "run",
+              id: "gemini-trigger:trg_af_schema:exec_9042",
+              runNumber: "exec_9042",
+              timestamp: "2026-12-14T14:12:25Z",
+              ageLabel: "2m ago",
+              windowDays: 1,
+              automation: "schema-watch",
+              provider: "gemini-triggers",
+              outcome: "Running",
+              cronDelayMin: 0,
+              duration: "2m 35s...",
+              tokens: 12400,
+              costLabel: "est. $0.01",
+              linked: [],
+              url: "https://github.com/snackpackgames/agent-factory/actions/runs/49305939170",
+              diagnostics: {
+                summary: "Active execution in progress — firing another dispatch will return 409 Conflict.",
+                receiptSource: "Gemini Triggers API (Direct)"
+              }
+            }
+          ]
+        },
+
+        // =====================================================================
+        // COSMICPARADE — Uninstrumented public repo
+        // =====================================================================
+        {
+          id: "cosmicparade",
+          fullName: "snackpackgames/cosmicparade",
+          visibility: "public",
+          role: "active",
+          health: "Healthy",
+          healthReasons: ["No active failures; uninstrumented repo (progressive observability)"],
+          hasAgentFactoryConfig: false,
+          hasRunReceipts: false,
+          providers: ["claude-code-action"],
+          syncStates: {
+            github_actions: "ok",
+            github_queues: "ok",
+            github_config: "not_configured",
+            gemini_triggers: "not_configured",
+            receipt_artifacts: "not_configured"
+          },
+          privateActions: null,
+          usage24h: { tokens: null, apiUsd: 0.0, subEquivUsd: 0.0, unmeasuredRuns: 0 },
+          usage7d: { tokens: null, apiUsd: 0.0, subEquivUsd: 0.0, unmeasuredRuns: 0 },
+          runSummary24h: { succeeded: 0, idleSkipped: 0, incomplete: 0, failed: 0, running: 0, cancelled: 0 },
+          runSummary7d: { succeeded: 1, idleSkipped: 0, incomplete: 0, failed: 0, running: 0, cancelled: 0 },
+          automations: [
+            {
+              id: "cosmicparade/claude-mention/gh",
+              name: "claude.yml (on-demand)",
+              provider: "claude-code-action",
+              mode: "No receipt",
+              schedule: "issue_comment (@claude)",
+              nextTick: "event-driven",
+              workflowState: "active",
+              latestOutcome: "Succeeded",
+              latestAt: "2026-12-10T18:10:00Z",
+              cronDelayMin: 0,
+              consecutiveFailures: 0,
+              model: "unknown (No receipt)",
+              budgetCap: "Public Actions (free)",
+              deepLink: "https://github.com/snackpackgames/cosmicparade/actions",
+              safeAction: null
+            }
+          ],
+          mergeGate: [],
+          readyQueue: [],
+          timeline: []
+        },
+
+        // =====================================================================
+        // FIBER-IDEAS — Private Auxiliary Repo
+        // =====================================================================
+        {
+          id: "fiber-ideas",
+          fullName: "snackpackgames/fiber-ideas",
+          visibility: "private",
+          role: "auxiliary",
+          health: "Auxiliary",
+          healthReasons: ["Auxiliary Repo: supplies cross-repo blockers & wayfinder maps to fiber (excluded from missing-run alarms)"],
+          hasAgentFactoryConfig: false,
+          hasRunReceipts: false,
+          providers: [],
+          syncStates: {
+            github_actions: "ok",
+            github_queues: "ok",
+            github_config: "not_configured",
+            gemini_triggers: "not_configured",
+            receipt_artifacts: "not_configured"
+          },
+          privateActions: {
+            actualMin: 18,
+            agentMin: 0,
+            otherCiMin: 18,
+            projectedMin: 24,
+            stressActualMin: 18,
+            stressProjectedMin: 24,
+            earlyMonthSuppressed: false
+          },
+          usage24h: { tokens: null, apiUsd: 0, subEquivUsd: 0, unmeasuredRuns: 0 },
+          usage7d: { tokens: null, apiUsd: 0, subEquivUsd: 0, unmeasuredRuns: 0 },
+          runSummary24h: { succeeded: 0, idleSkipped: 0, incomplete: 0, failed: 0, running: 0, cancelled: 0 },
+          runSummary7d: { succeeded: 0, idleSkipped: 0, incomplete: 0, failed: 0, running: 0, cancelled: 0 },
+          automations: [],
+          mergeGate: [],
+          readyQueue: [
+            { number: 173, title: "Map: Two-peer network test harness, and letting tested network/ PRs through triage", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 1, url: "https://github.com/snackpackgames/fiber-ideas/issues/173" },
+            { number: 181, title: "What helper API and conventions do two-peer tests use?", state: "unblocked", assignees: [], blockers: [], updatedHoursAgo: 3, url: "https://github.com/snackpackgames/fiber-ideas/issues/181" }
+          ],
+          timeline: []
+        }
+      ]
+    };
+
+    // =========================================================================
+    // APP STATE (pure in-memory prototype state)
+    // =========================================================================
+    const VARIANTS = [
+      { key: "R", name: "A+C Minimal (Refined)" },
+      { key: "A", name: "Triage Feed & Table" },
+      { key: "B", name: "Command Rail & Split" },
+      { key: "C", name: "Compact Mission Board" }
+    ];
+
+    function getInitialVariant() {
+      try {
+        const v = new URLSearchParams(window.location.search).get("variant");
+        if (v && VARIANTS.some(x => x.key === v.toUpperCase())) return v.toUpperCase();
+      } catch (_) {}
+      return "R";
+    }
+
+    const state = {
+      variant: getInitialVariant(),
+      selectedRepoId: null, // null = Org Roll-Up
+      rPerRepoLayout: "stack", // stack (A) | cockpit (C)
+      orgWindow: "24h",     // 24h | 7d
+      timelineWindow: "7d", // 24h | 7d | 14d | 30d
+      showIdleSkips: false,
+      outcomeFilter: "all",
+      actionsEnabled: false, // false = v1 Read-Only seam; true = v1.1+ Operator
+      budgetStressRed: false,
+      expandedRunIds: new Set(["gh:snackpackgames/ansible:47948224303:1"]),
+      expandedAttentionTiers: new Set(),
+      // Variant B specific
+      bInboxTab: "all",
+      bSelectedAlertId: null,
+      bRepoTab: "overview",
+      bMobileRailOpen: false,
+      // Variant C specific
+      cMatrixFilter: "all",
+      // Simulated mutations (in-memory only)
+      unassignedIssues: new Set(),
+      reenabledWorkflows: new Set(),
+      cooldowns: {}, // key -> expiresAt ms
+      auditLog: [
+        {
+          ts: "2026-12-14T13:40:12Z",
+          actor: "@brebory (Operator)",
+          repo: "snackpackgames/ansible",
+          actionType: "on_demand_diagnostic",
+          target: "v1_ChdpRVlYYV9tNUY4Q08wUEVQeHJxNzBRUQ",
+          outcome: "Succeeded (read-only)",
+          note: "Gemini inspect on Incomplete run #47948224303"
+        }
+      ],
+      activeModal: null,  // { kind: "action" | "audit", payload }
+      activeDrawer: null, // { kind: "inspect", run, repo }
+      toast: null
+    };
+
+    // =========================================================================
+    // PURE SELECTORS — Mirrors BuildOrgRollup(snapshots, now)
+    // =========================================================================
+    function getEffectiveRepos() {
+      return INITIAL_DATA.repos.map(r => {
+        const clone = JSON.parse(JSON.stringify(r));
+        // Apply simulated Safe Actions
+        if (clone.id === "fiber" && state.unassignedIssues.has("fiber#1583")) {
+          const item = clone.readyQueue.find(i => i.number === 1583);
+          if (item) {
+            item.state = "unblocked";
+            item.assignees = [];
+            item.safeAction = null;
+          }
+          clone.healthReasons = clone.healthReasons.filter(x => !x.includes("#1583"));
+        }
+        if (clone.id === "Rubbley" && state.reenabledWorkflows.has("Rubbley/pr-triage")) {
+          const auto = clone.automations.find(a => a.name === "pr-triage");
+          if (auto) {
+            auto.workflowState = "active";
+            auto.nextTick = "in 5h 15m";
+            auto.latestOutcome = "Idle Skipped";
+            auto.safeAction = null;
+          }
+          clone.health = "Healthy";
+          clone.healthReasons = ["pr-triage re-enabled; awaiting next sweep"];
+          clone.runSummary24h.failed = 0;
+        }
+        // Apply Red budget stress drill on fiber
+        if (clone.id === "fiber" && clone.privateActions) {
+          if (state.budgetStressRed) {
+            clone.privateActions.actualMin = clone.privateActions.stressActualMin;
+            clone.privateActions.projectedMin = clone.privateActions.stressProjectedMin;
+            clone.health = "Broken";
+            clone.healthReasons = [
+              "Private Actions MTD at 87% actual / 95% projected (Red >= 85% actual or >= 90% proj.)",
+              ...clone.healthReasons.filter(x => !x.includes("Private Actions"))
+            ];
+          }
+        }
+        return clone;
+      });
+    }
+
+    function getOrgPrivateBudget(repos) {
+      let actual = 0, agent = 0, otherCi = 0, projected = 0;
+      repos.forEach(r => {
+        if (r.privateActions) {
+          actual += r.privateActions.actualMin;
+          agent += r.privateActions.agentMin;
+          otherCi += r.privateActions.otherCiMin;
+          projected += r.privateActions.projectedMin;
+        }
+      });
+      const limit = INITIAL_DATA.orgPrivateBudgetLimitMin;
+      const actualPct = Math.round((actual / limit) * 100);
+      const projectedPct = Math.round((projected / limit) * 100);
+      let level = "Healthy";
+      if (actualPct >= 85 || projectedPct >= 90) level = "Broken";
+      else if (projectedPct >= 75) level = "Degraded";
+      return { actual, agent, otherCi, projected, limit, actualPct, projectedPct, level };
+    }
+
+    function buildNeedsAttention(repos, orgBudget) {
+      const tier1 = []; // Broken / Budget Critical (Red)
+      const tier2 = []; // Degraded / Stuck / Quiet / Incomplete / Severe Cron Delay (Amber)
+      const tier3 = []; // Needs Human Review (Neutral/Blue)
+
+      if (orgBudget.level === "Broken") {
+        tier1.push({
+          id: "budget-red",
+          tier: 1,
+          repoId: "fiber",
+          repoName: "fiber (+ fiber-ideas)",
+          tag: "Budget Critical",
+          title: `Private Actions MTD ${orgBudget.actual.toLocaleString()} / ${orgBudget.limit.toLocaleString()} min (${orgBudget.actualPct}% actual · ${orgBudget.projectedPct}% projected)`,
+          detail: `Agent workflows: ${orgBudget.agent}m · Other CI: ${orgBudget.otherCi}m. Spend-incurring triggers require Red-budget override.`,
+          url: "https://github.com/organizations/snackpackgames/settings/billing",
+          action: null
+        });
+      }
+
+      repos.forEach(r => {
+        r.automations.forEach(a => {
+          if (a.workflowState === "disabled_inactivity") {
+            tier1.push({
+              id: `disabled-${r.id}-${a.name}`,
+              tier: 1,
+              repoId: r.id,
+              repoName: r.id,
+              tag: "Disabled",
+              title: `${a.name} disabled by GitHub inactivity`,
+              detail: `Latest run Failed; PR #226 untriaged.`,
+              url: a.deepLink,
+              action: a.safeAction
+            });
+          }
+          if (a.quietUnobserved) {
+            tier2.push({
+              id: `quiet-${r.id}-${a.name}`,
+              tier: 2,
+              repoId: r.id,
+              repoName: r.id,
+              tag: "Quiet (Unobserved)",
+              title: `${a.name} silent across 2 expected intervals`,
+              detail: `Side-Effect-Only Automation; unblocked tickets waiting in fiber-ideas.`,
+              url: a.deepLink,
+              action: null
+            });
+          }
+          if (a.cronDelayMin && a.cronDelayMin > 60) {
+            tier2.push({
+              id: `cron-${r.id}-${a.name}`,
+              tier: 2,
+              repoId: r.id,
+              repoName: r.id,
+              tag: `Cron Delay +${formatMinutes(a.cronDelayMin)}`,
+              title: `${a.name} delayed past 60m Amber threshold`,
+              detail: a.cronDelayNote || `Orthogonal to Run Outcome (${a.latestOutcome}).`,
+              url: a.deepLink,
+              action: null
+            });
+          }
+        });
+
+        r.readyQueue.filter(i => i.state === "stuck").forEach(i => {
+          tier2.push({
+            id: `stuck-${r.id}-${i.number}`,
+            tier: 2,
+            repoId: r.id,
+            repoName: r.id,
+            tag: "Stuck Issue",
+            title: `#${i.number} ${i.title}`,
+            detail: `Assigned to @${i.assignees.map(x => x.login).join(", ")} for ${i.updatedHoursAgo}h with 0 linked PRs (> 4h threshold).`,
+            url: i.url,
+            action: i.safeAction
+          });
+        });
+
+        r.timeline.filter(t => t.kind === "run" && t.outcome === "Incomplete" && t.windowDays <= 7).forEach(t => {
+          tier2.push({
+            id: `inc-${r.id}-${t.runNumber}`,
+            tier: 2,
+            repoId: r.id,
+            repoName: r.id,
+            tag: "Incomplete Run",
+            title: `${t.automation} hit token cap (${(t.tokens / 1e6).toFixed(2)}M / 2.5M tokens)`,
+            detail: `${t.duration} · ${t.diagnostics.steps} steps · interaction ${t.interactionId.slice(0, 16)}…`,
+            url: t.url,
+            inspectRun: { repoId: r.id, runId: t.id },
+            action: t.rerunAction || null
+          });
+        });
+
+        r.mergeGate.filter(pr => pr.bucket === "high_risk").forEach(pr => {
+          tier3.push({
+            id: `pr-${r.id}-${pr.number}`,
+            tier: 3,
+            repoId: r.id,
+            repoName: r.id,
+            tag: pr.ciStatus === "failure" ? "High-Risk · CI Red" : "Needs Human Review",
+            title: `PR #${pr.number} ${pr.title}`,
+            detail: `${pr.triageRule} · open ${formatHours(pr.ageHours)}`,
+            url: pr.url,
+            action: null
+          });
+        });
+      });
+
+      return { tier1, tier2, tier3 };
+    }
+
+    // =========================================================================
+    // FORMATTING & BADGE HELPERS
+    // =========================================================================
+    function esc(s) {
+      return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+    }
+    function formatMinutes(m) {
+      if (!m || m <= 0) return "0m";
+      if (m < 60) return `${m}m`;
+      const h = Math.floor(m / 60), rem = m % 60;
+      return rem ? `${h}h ${rem}m` : `${h}h`;
+    }
+    function formatHours(h) {
+      if (h < 24) return `${h}h`;
+      const d = Math.floor(h / 24), rem = h % 24;
+      return rem ? `${d}d ${rem}h` : `${d}d`;
+    }
+    function formatTokens(n) {
+      if (n === null || n === undefined) return "Unmeasured";
+      if (n === 0) return "0";
+      if (n >= 1e6) return `${(n / 1e6).toFixed(2)}M`;
+      if (n >= 1e3) return `${(n / 1e3).toFixed(1)}k`;
+      return String(n);
+    }
+
+    function healthTone(h) {
+      if (h === "Broken") return "tone-error";
+      if (h === "Degraded") return "tone-warning";
+      if (h === "Healthy") return "tone-success";
+      return "tone-neutral";
+    }
+    function healthDot(h) {
+      if (h === "Broken") return "dot-error";
+      if (h === "Degraded") return "dot-warning";
+      if (h === "Healthy") return "dot-success";
+      return "dot-neutral";
+    }
+    function outcomeTone(o) {
+      if (o === "Failed") return "tone-error";
+      if (o === "Incomplete") return "tone-warning";
+      if (o === "Succeeded") return "tone-success";
+      if (o === "Running") return "tone-info";
+      return "tone-neutral";
+    }
+
+    function badge(text, toneClass = "tone-neutral", extra = "") {
+      return `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full border text-xs font-medium whitespace-nowrap ${toneClass} ${extra}">${esc(text)}</span>`;
+    }
+
+    function renderActionAffordance(repo, action, fallbackUrl, fallbackLabel = "Open on GitHub", compact = false) {
+      const pad = compact ? "px-2 py-0.5 text-xs" : "px-2.5 py-1 text-xs";
+      if (!state.actionsEnabled || !action) {
+        return `<a href="${esc(fallbackUrl)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" class="inline-flex items-center gap-1 ${pad} rounded border border-subtle text-[var(--link)] hover:underline whitespace-nowrap">${esc(fallbackLabel)} ↗</a>`;
+      }
+      const key = `${repo.id}:${action.type}:${action.issueNumber || action.workflow || action.runId}`;
+      const cd = state.cooldowns[key];
+      const remSec = cd ? Math.ceil((cd - Date.now()) / 1000) : 0;
+      if (remSec > 0) {
+        return `<span class="inline-flex items-center gap-1 ${pad} rounded border tone-neutral whitespace-nowrap tabular-nums">Cooldown ${remSec}s</span>`;
+      }
+      const encoded = encodeURIComponent(JSON.stringify({ repoId: repo.id, action }));
+      return `<button onclick="event.stopPropagation(); openSafeActionModal('${encoded}')" class="inline-flex items-center gap-1 ${pad} rounded btn-primary font-medium cursor-pointer whitespace-nowrap">${esc(action.label)}</button>`;
+    }
+
+    function renderBudgetBar(budget, compact = false) {
+      const barTone = budget.level === "Broken" ? "bar-error" : budget.level === "Degraded" ? "bar-warning" : "bar-success";
+      const pctClamp = Math.min(100, budget.actualPct);
+      const projClamp = Math.min(100, budget.projectedPct);
+      return `
+        <div class="${compact ? "space-y-1" : "space-y-1.5"} min-w-0">
+          <div class="flex items-center justify-between gap-2 text-xs">
+            <span class="font-medium truncate">Private Actions MTD</span>
+            <span class="font-mono tabular-nums whitespace-nowrap">
+              <strong>${budget.actual.toLocaleString()}</strong> / ${budget.limit.toLocaleString()}m
+              <span class="text-muted">(${budget.actualPct}% · proj ${budget.projectedPct}%)</span>
+            </span>
+          </div>
+          <div class="relative h-2 rounded-full bg-[var(--secondary)] overflow-hidden border border-subtle">
+            <div class="h-full ${barTone} transition-all" style="width:${pctClamp}%"></div>
+            <div class="absolute top-0 bottom-0 w-0.5 bg-[var(--foreground)] opacity-75" style="left:${projClamp}%" title="Projected end-of-month: ${budget.projected}m (${budget.projectedPct}%)"></div>
+          </div>
+          ${compact ? "" : `<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-muted">
+            <span>Agent workflows: <strong class="text-[var(--foreground)] tabular-nums">${budget.agent}m</strong> · Other CI: <strong class="text-[var(--foreground)] tabular-nums">${budget.otherCi}m</strong></span>
+            <span>Amber ≥75% proj · Red ≥85% actual / ≥90% proj</span>
+          </div>`}
+        </div>
+      `;
+    }
+
+    function renderRunSummaryCompact(repo, winKey) {
+      const s = winKey === "7d" ? repo.runSummary7d : repo.runSummary24h;
+      if (repo.role === "auxiliary") return `<span class="text-muted text-xs">Auxiliary (no agents)</span>`;
+      const parts = [];
+      if (s.running) parts.push(`<span class="text-[var(--link)] font-medium">${s.running} running</span>`);
+      if (s.failed) parts.push(`<span class="text-[var(--error)] font-medium">${s.failed} failed</span>`);
+      if (s.incomplete) parts.push(`<span class="text-[var(--warning)] font-medium">${s.incomplete} incomplete</span>`);
+      if (s.succeeded) parts.push(`<span class="text-[var(--success)] font-medium">${s.succeeded} ok</span>`);
+      if (s.idleSkipped) parts.push(`<span class="text-muted">${s.idleSkipped} idle skip</span>`);
+      if (s.sideEffects) parts.push(`<span class="text-[var(--link)]">${s.sideEffects} side-effects</span>`);
+      if (!parts.length) return `<span class="text-muted text-xs">Quiet (0 runs)</span>`;
+      return `<span class="text-xs tabular-nums">${parts.join(' <span class="text-muted">·</span> ')}</span>`;
+    }
+
+    // =========================================================================
+    // SHARED TIMELINE COMPONENT (used with variant-specific wrappers)
+    // =========================================================================
+    function filterTimeline(repo) {
+      const winMap = { "24h": 1, "7d": 7, "14d": 14, "30d": 30 };
+      const maxD = winMap[state.timelineWindow] || 7;
+      return repo.timeline.filter(item => {
+        if (item.windowDays > maxD) return false;
+        if (item.kind === "run" && item.outcome === "Idle Skipped" && !state.showIdleSkips) return false;
+        if (state.outcomeFilter !== "all") {
+          if (state.outcomeFilter === "side_effect") return item.kind === "side_effect";
+          return item.kind === "run" && item.outcome === state.outcomeFilter;
+        }
+        return true;
+      });
+    }
+
+    function renderTimelineRows(repo, compact = false) {
+      const items = filterTimeline(repo);
+      const hiddenIdleCount = repo.timeline.filter(i => i.kind === "run" && i.outcome === "Idle Skipped").length;
+
+      if (!items.length) {
+        return `<div class="p-6 text-center text-xs text-muted border-t border-subtle">
+          No runs or Observed Side Effects match the current filter.${!state.showIdleSkips && hiddenIdleCount > 0 ? ` (${hiddenIdleCount} Idle Skipped runs hidden.)` : ""}
+        </div>`;
+      }
+
+      return items.map(item => {
+        const isExpanded = state.expandedRunIds.has(item.id);
+        const isSideEffect = item.kind === "side_effect";
+        const delayBadge = item.cronDelayMin && item.cronDelayMin > 15
+          ? badge(`Delayed +${formatMinutes(item.cronDelayMin)}`, item.cronDelayMin > 60 ? "tone-warning" : "tone-neutral")
+          : "";
+        const outcomeBadge = isSideEffect
+          ? badge(`Observed Side Effect`, "tone-info")
+          : badge(item.outcome, outcomeTone(item.outcome));
+        const hasInspect = item.diagnostics && item.diagnostics.inspectPayload;
+
+        return `
+          <div class="border-t border-subtle ${isExpanded ? "bg-[var(--content)]" : ""}">
+            <div onclick="toggleRunExpand('${esc(item.id)}')" class="px-3 ${compact ? "py-2" : "py-2.5"} flex flex-wrap items-center justify-between gap-2 cursor-pointer row-hover text-xs">
+              <div class="flex flex-wrap items-center gap-2 min-w-0">
+                <span class="text-muted font-mono w-3">${isExpanded ? "▾" : "▸"}</span>
+                <span class="font-mono text-muted tabular-nums whitespace-nowrap">${esc(item.ageLabel)}</span>
+                <span class="font-semibold text-[var(--foreground)]">${esc(item.automation)}</span>
+                <span class="text-muted font-mono">${esc(item.provider)}</span>
+                ${outcomeBadge}
+                ${delayBadge}
+              </div>
+              <div class="flex flex-wrap items-center gap-3 tabular-nums">
+                ${isSideEffect
+                  ? `<span class="text-[var(--foreground)] truncate max-w-[260px]">${esc(item.subject)}</span>`
+                  : `<span class="text-muted font-mono">${esc(item.duration)}</span>
+                     <span class="font-mono ${item.outcome === "Incomplete" ? "text-[var(--warning)] font-semibold" : "text-muted"}">${item.tokens !== null ? formatTokens(item.tokens) + " tok" : "—"}</span>`
+                }
+                <span class="text-muted">${esc(item.costLabel)}</span>
+                ${hasInspect ? `<button onclick="event.stopPropagation(); openInspectDrawer('${esc(repo.id)}','${esc(item.id)}')" class="px-2 py-0.5 rounded border tone-info font-medium cursor-pointer whitespace-nowrap">Inspect ↗</button>` : ""}
+                <a href="${esc(item.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" class="text-[var(--link)] hover:underline whitespace-nowrap">GitHub ↗</a>
+              </div>
+            </div>
+            ${isExpanded ? `
+              <div class="px-8 pb-3 pt-1 text-xs space-y-2 border-t border-subtle/50">
+                <p class="text-[var(--foreground)]">${esc(item.diagnostics.summary)}</p>
+                ${item.diagnostics.capReason ? `<div class="p-2 rounded border tone-warning font-mono">⚠ Cap diagnostic: ${esc(item.diagnostics.capReason)}</div>` : ""}
+                ${item.diagnostics.failedStep ? `<div class="p-2 rounded border tone-error font-mono">✕ Failed step: ${esc(item.diagnostics.failedStep)}</div>` : ""}
+                ${item.diagnostics.triageRule ? `<div class="p-2 rounded border tone-info font-mono">Rule: ${esc(item.diagnostics.triageRule)}</div>` : ""}
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  <div class="flex flex-wrap items-center gap-2 text-muted">
+                    <span>Source: <strong class="text-[var(--foreground)]">${esc(item.diagnostics.receiptSource)}</strong></span>
+                    ${item.interactionId ? `<span class="font-mono">ID: ${esc(item.interactionId.slice(0, 22))}…</span>` : ""}
+                    ${(item.linked || []).map(l => `<a href="${esc(l.url)}" target="_blank" rel="noopener" class="text-[var(--link)] hover:underline">${esc(l.label)} ↗</a>`).join(" ")}
+                  </div>
+                  <div class="flex items-center gap-2">
+                    ${hasInspect ? `<button onclick="openInspectDrawer('${esc(repo.id)}','${esc(item.id)}')" class="px-2.5 py-1 rounded border tone-info font-medium cursor-pointer">On-Demand Diagnostic (Gemini inspect)</button>` : ""}
+                    ${item.rerunAction ? renderActionAffordance(repo, item.rerunAction, item.url, "View Actions Run", true) : ""}
+                  </div>
+                </div>
+              </div>
+            ` : ""}
+          </div>
+        `;
+      }).join("");
+    }
+
+    // =========================================================================
+    // VARIANT A — TRIAGE FEED & TABLE (Linear 10-Second Ops Flow)
+    // =========================================================================
+    function renderVariantA(repos, orgBudget, attention) {
+      const selectedRepo = state.selectedRepoId ? repos.find(r => r.id === state.selectedRepoId) : null;
+      const topBar = `
+        <header class="border-b border-subtle surface-card sticky top-0 z-20">
+          <div class="max-w-7xl mx-auto px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div class="flex items-center gap-2.5 text-sm">
+              <button onclick="selectRepo(null)" class="font-bold tracking-tight text-[var(--foreground)] hover:underline cursor-pointer flex items-center gap-2">
+                <span class="w-2.5 h-2.5 rounded-full ${healthDot(orgBudget.level === "Broken" || attention.tier1.length ? "Broken" : attention.tier2.length ? "Degraded" : "Healthy")}"></span>
+                Agent Factory
+              </button>
+              <span class="text-muted">/</span>
+              ${selectedRepo
+                ? `<span class="font-semibold">${esc(selectedRepo.fullName)}</span> ${badge(selectedRepo.health, healthTone(selectedRepo.health))}`
+                : `<span class="text-muted font-medium">Org Roll-Up · ${esc(INITIAL_DATA.org)}</span>`
+              }
+            </div>
+            <div class="flex flex-wrap items-center gap-3 text-xs">
+              <span class="text-muted hidden sm:inline">Synced 3m ago · <span class="font-mono">observability/v1</span></span>
+              ${badge(state.actionsEnabled ? "Operator · Safe Actions ON" : "Viewer · v1 Read-Only", state.actionsEnabled ? "tone-info" : "tone-neutral")}
+              ${!selectedRepo ? `
+                <div class="inline-flex rounded border border-subtle overflow-hidden">
+                  <button onclick="setOrgWindow('24h')" class="px-2.5 py-1 cursor-pointer ${state.orgWindow === "24h" ? "btn-primary" : "surface-bg text-muted"}">24h</button>
+                  <button onclick="setOrgWindow('7d')" class="px-2.5 py-1 cursor-pointer ${state.orgWindow === "7d" ? "btn-primary" : "surface-bg text-muted"}">7d</button>
+                </div>
+              ` : `<button onclick="selectRepo(null)" class="px-2.5 py-1 rounded btn-secondary cursor-pointer">← Back to Org Roll-Up</button>`}
+            </div>
+          </div>
+        </header>
+      `;
+
+      if (!selectedRepo) {
+        const renderTier = (tierNum, title, tone, items) => {
+          const isExp = state.expandedAttentionTiers.has(tierNum);
+          const visible = isExp ? items : items.slice(0, 5);
+          const hidden = items.length - visible.length;
+          return `
+            <div class="rounded-lg border border-card surface-card overflow-hidden">
+              <div class="px-3.5 py-2 border-b border-subtle flex items-center justify-between gap-2 ${tone}">
+                <span class="text-xs font-semibold uppercase tracking-wide">${esc(title)}</span>
+                <span class="text-xs font-mono font-bold tabular-nums">${items.length}</span>
+              </div>
+              ${items.length === 0
+                ? `<div class="px-3.5 py-3 text-xs text-muted">None — clear.</div>`
+                : `<div class="divide-y divide-[var(--border)]">
+                    ${visible.map(item => {
+                      const repo = repos.find(r => r.id === item.repoId);
+                      return `
+                        <div onclick="selectRepo('${esc(item.repoId)}')" class="px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 cursor-pointer row-hover text-xs">
+                          <div class="min-w-0 flex-1 space-y-0.5">
+                            <div class="flex flex-wrap items-center gap-2">
+                              <span class="font-mono font-semibold text-[var(--foreground)]">${esc(item.repoName)}</span>
+                              ${badge(item.tag, tierNum === 1 ? "tone-error" : tierNum === 2 ? "tone-warning" : "tone-info")}
+                              <span class="font-medium text-[var(--foreground)]">${esc(item.title)}</span>
+                            </div>
+                            <p class="text-muted">${esc(item.detail)}</p>
+                          </div>
+                          <div class="flex items-center gap-2">
+                            ${item.inspectRun ? `<button onclick="event.stopPropagation(); openInspectDrawer('${esc(item.inspectRun.repoId)}','${esc(item.inspectRun.runId)}')" class="px-2 py-0.5 rounded border tone-info cursor-pointer whitespace-nowrap">Inspect ↗</button>` : ""}
+                            ${repo ? renderActionAffordance(repo, item.action, item.url, "Open ↗", true) : ""}
+                          </div>
+                        </div>
+                      `;
+                    }).join("")}
+                    ${hidden > 0 ? `<button onclick="toggleAttentionTier(${tierNum})" class="w-full py-2 text-xs text-[var(--link)] hover:underline cursor-pointer surface-content">+${hidden} more in this tier</button>` : ""}
+                    ${isExp && items.length > 5 ? `<button onclick="toggleAttentionTier(${tierNum})" class="w-full py-1.5 text-xs text-muted hover:underline cursor-pointer surface-content">Collapse to top 5</button>` : ""}
+                  </div>`
+              }
+            </div>
+          `;
+        };
+
+        const totalApiUsd = repos.reduce((acc, r) => acc + (state.orgWindow === "7d" ? r.usage7d.apiUsd : r.usage24h.apiUsd), 0);
+        const totalUnmeasured = repos.reduce((acc, r) => acc + (state.orgWindow === "7d" ? r.usage7d.unmeasuredRuns : r.usage24h.unmeasuredRuns), 0);
+
+        return `
+          ${topBar}
+          <main class="max-w-7xl mx-auto px-4 py-5 space-y-6">
+            <!-- Org KPI & Private Budget Strip -->
+            <section class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              <div class="lg:col-span-2 rounded-lg border border-card surface-card p-4">
+                ${renderBudgetBar(orgBudget, false)}
+              </div>
+              <div class="rounded-lg border border-card surface-card p-4 flex flex-col justify-between gap-2 text-xs">
+                <div class="flex items-center justify-between">
+                  <span class="font-medium">Estimated API Spend (${state.orgWindow})</span>
+                  <span class="font-mono font-bold text-sm tabular-nums">$${totalApiUsd.toFixed(2)}</span>
+                </div>
+                <div class="flex items-center justify-between text-muted">
+                  <span>Subscription routines (Claude)</span>
+                  <span class="font-mono">Subscription (n/a)</span>
+                </div>
+                <div class="flex items-center justify-between text-muted">
+                  <span>Unmeasured CI runs (no receipt)</span>
+                  <span class="font-mono tabular-nums">${totalUnmeasured} runs</span>
+                </div>
+              </div>
+            </section>
+
+            <!-- 3-Tier Needs Attention Strip -->
+            <section class="space-y-3">
+              <div class="flex items-center justify-between">
+                <h2 class="text-sm font-semibold">Needs Attention</h2>
+                <span class="text-xs text-muted">Strictly ordered: Red Broken → Amber Degraded → Blue Human Review (capped at 5/tier)</span>
+              </div>
+              <div class="space-y-3">
+                ${renderTier(1, "Tier 1 · Broken / Budget Critical", "tone-error", attention.tier1)}
+                ${renderTier(2, "Tier 2 · Degraded / Stuck / Quiet / Incomplete", "tone-warning", attention.tier2)}
+                ${renderTier(3, "Tier 3 · Needs Human Review (Merge Gate)", "tone-info", attention.tier3)}
+              </div>
+            </section>
+
+            <!-- Per-Repo Health Table -->
+            <section class="space-y-2.5">
+              <div class="flex items-center justify-between">
+                <h2 class="text-sm font-semibold">Per-Repo Health Table</h2>
+                <span class="text-xs text-muted">Click any repository row to open its 4-section Per-Repo View</span>
+              </div>
+              <div class="rounded-lg border border-card surface-card overflow-x-auto">
+                <table class="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr class="border-b border-subtle surface-content text-muted">
+                      <th class="py-2.5 px-3 font-medium">Repository</th>
+                      <th class="py-2.5 px-3 font-medium">Repo Health</th>
+                      <th class="py-2.5 px-3 font-medium">Runs (${state.orgWindow})</th>
+                      <th class="py-2.5 px-3 font-medium">Ready Queue</th>
+                      <th class="py-2.5 px-3 font-medium">Merge Gate</th>
+                      <th class="py-2.5 px-3 font-medium">Burn / Budget</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-[var(--border)]">
+                    ${repos.map(r => {
+                      const unblocked = r.readyQueue.filter(i => i.state === "unblocked").length;
+                      const stuck = r.readyQueue.filter(i => i.state === "stuck").length;
+                      const reviewPrs = r.mergeGate.filter(p => p.bucket === "high_risk").length;
+                      const untriagedPrs = r.mergeGate.filter(p => p.bucket === "untriaged").length;
+                      const usage = state.orgWindow === "7d" ? r.usage7d : r.usage24h;
+                      return `
+                        <tr onclick="selectRepo('${esc(r.id)}')" class="cursor-pointer row-hover">
+                          <td class="py-3 px-3">
+                            <div class="flex items-center gap-2">
+                              <span class="font-semibold text-[var(--foreground)]">${esc(r.id)}</span>
+                              ${badge(r.visibility, "tone-neutral")}
+                              ${!r.hasAgentFactoryConfig && r.role === "active" ? `<span class="text-muted" title="No .agent-factory/ config on default branch">no-cfg</span>` : ""}
+                            </div>
+                            <div class="text-muted mt-0.5">${r.providers.length ? esc(r.providers.join(" · ")) : "Cross-repo blocker source"}</div>
+                          </td>
+                          <td class="py-3 px-3">
+                            ${badge(r.health, healthTone(r.health))}
+                          </td>
+                          <td class="py-3 px-3">${renderRunSummaryCompact(r, state.orgWindow)}</td>
+                          <td class="py-3 px-3 tabular-nums">
+                            ${r.role === "auxiliary"
+                              ? `<span class="text-muted">${r.readyQueue.length} maps/tickets</span>`
+                              : `<span>${unblocked} unblocked</span>${stuck ? ` · <span class="text-[var(--warning)] font-semibold">${stuck} stuck</span>` : ""}`
+                            }
+                          </td>
+                          <td class="py-3 px-3 tabular-nums">
+                            ${r.mergeGate.length === 0
+                              ? `<span class="text-muted">Clear</span>`
+                              : `${reviewPrs ? `<span class="text-[var(--link)] font-medium">${reviewPrs} review</span>` : ""}${reviewPrs && untriagedPrs ? " · " : ""}${untriagedPrs ? `<span class="text-[var(--warning)]">${untriagedPrs} untriaged</span>` : ""}${!reviewPrs && !untriagedPrs ? `<span class="text-[var(--success)]">${r.mergeGate.length} auto-merge</span>` : ""}`
+                            }
+                          </td>
+                          <td class="py-3 px-3 font-mono tabular-nums">
+                            ${r.privateActions
+                              ? `<div>${r.privateActions.actualMin}m MTD <span class="text-muted">(proj ${r.privateActions.projectedMin}m)</span></div>`
+                              : usage.apiUsd > 0
+                                ? `<div>est. $${usage.apiUsd.toFixed(2)} <span class="text-muted">(${formatTokens(usage.tokens)})</span></div>`
+                                : `<span class="text-muted">${r.providers.includes("claude-code-schedule") ? "Subscription (n/a)" : "Public / $0"}</span>`
+                            }
+                          </td>
+                        </tr>
+                      `;
+                    }).join("")}
+                  </tbody>
+                </table>
+              </div>
+            </section>
+          </main>
+        `;
+      }
+
+      // Per-Repo 4-Section Vertical Stack (Variant A)
+      return `
+        ${topBar}
+        <main class="max-w-7xl mx-auto px-4 py-5 space-y-6">
+          ${renderPerRepoFourSections(selectedRepo, orgBudget)}
+        </main>
+      `;
+    }
+
+    function renderPerRepoFourSections(repo, orgBudget) {
+      const usage = state.timelineWindow === "24h" ? repo.usage24h : repo.usage7d;
+      const hiddenIdleCount = repo.timeline.filter(i => i.kind === "run" && i.outcome === "Idle Skipped").length;
+
+      return `
+        <!-- 1. Header & Vital Strip -->
+        <section class="rounded-lg border border-card surface-card p-4 space-y-3">
+          <div class="flex flex-wrap items-start justify-between gap-3">
+            <div class="space-y-1">
+              <div class="flex flex-wrap items-center gap-2">
+                <h1 class="text-base font-bold">${esc(repo.fullName)}</h1>
+                ${badge(repo.health, healthTone(repo.health))}
+                ${badge(repo.visibility, "tone-neutral")}
+                ${badge(repo.hasAgentFactoryConfig ? ".agent-factory/ ✓" : "Registry fallback", repo.hasAgentFactoryConfig ? "tone-success" : "tone-neutral")}
+                ${badge(repo.hasRunReceipts ? "Run Receipts ✓" : "No receipts", repo.hasRunReceipts ? "tone-success" : "tone-neutral")}
+              </div>
+              <div class="flex flex-wrap gap-2 text-xs text-muted">
+                ${repo.healthReasons.map(r => `<span>• ${esc(r)}</span>`).join("")}
+              </div>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <div class="px-3 py-1.5 rounded border border-subtle surface-content tabular-nums">
+                <span class="text-muted">API Est (${state.timelineWindow}):</span>
+                <strong class="font-mono ml-1">${usage.apiUsd > 0 ? "$" + usage.apiUsd.toFixed(2) : "$0.00"}</strong>
+                ${usage.unmeasuredRuns ? `<span class="text-muted ml-1">(${usage.unmeasuredRuns} unmeasured)</span>` : ""}
+              </div>
+            </div>
+          </div>
+          ${repo.privateActions ? `<div class="pt-2 border-t border-subtle">${renderBudgetBar({
+            actual: repo.privateActions.actualMin,
+            agent: repo.privateActions.agentMin,
+            otherCi: repo.privateActions.otherCiMin,
+            projected: repo.privateActions.projectedMin,
+            limit: INITIAL_DATA.orgPrivateBudgetLimitMin,
+            actualPct: Math.round((repo.privateActions.actualMin / INITIAL_DATA.orgPrivateBudgetLimitMin) * 100),
+            projectedPct: Math.round((repo.privateActions.projectedMin / INITIAL_DATA.orgPrivateBudgetLimitMin) * 100),
+            level: orgBudget.level
+          }, false)}</div>` : ""}
+        </section>
+
+        <!-- 2. Automations & Schedule Strip -->
+        <section class="space-y-2">
+          <h2 class="text-sm font-semibold">Automations & Schedule Strip</h2>
+          ${repo.automations.length === 0
+            ? `<div class="rounded-lg border border-card surface-card p-4 text-xs text-muted">Auxiliary Repo — no autonomous agents configured.</div>`
+            : `<div class="grid grid-cols-1 md:grid-cols-2 gap-3">
+                ${repo.automations.map(a => `
+                  <div class="rounded-lg border border-card surface-card p-3.5 space-y-2 text-xs">
+                    <div class="flex items-start justify-between gap-2">
+                      <div class="min-w-0">
+                        <div class="font-semibold text-[var(--foreground)] flex flex-wrap items-center gap-1.5">
+                          ${esc(a.name)}
+                          ${badge(a.mode, a.mode === "Side-effect only" ? "tone-info" : a.mode === "No receipt" ? "tone-neutral" : "tone-success")}
+                        </div>
+                        <div class="text-muted font-mono mt-0.5">${esc(a.provider)} · ${esc(a.model)}</div>
+                      </div>
+                      <div class="flex items-center gap-1.5">
+                        ${a.quietUnobserved
+                          ? badge("Quiet (Unobserved)", "tone-warning")
+                          : a.workflowState === "disabled_inactivity"
+                            ? badge("disabled_inactivity", "tone-error")
+                            : a.latestOutcome
+                              ? badge(a.latestOutcome, outcomeTone(a.latestOutcome))
+                              : badge("Side-effect OK", "tone-success")
+                        }
+                      </div>
+                    </div>
+                    <div class="flex flex-wrap items-center justify-between gap-2 text-muted pt-1 border-t border-subtle">
+                      <span>Cron: <strong class="text-[var(--foreground)] font-mono">${esc(a.schedule)}</strong> (${esc(a.nextTick)})</span>
+                      ${a.cronDelayMin && a.cronDelayMin > 15 ? badge(`Cron Delay +${formatMinutes(a.cronDelayMin)}`, a.cronDelayMin > 60 ? "tone-warning" : "tone-neutral") : ""}
+                    </div>
+                    ${a.sideEffectStatus ? `<div class="${a.quietUnobserved ? "text-[var(--warning)] font-medium" : "text-muted"}">${esc(a.sideEffectStatus)}</div>` : ""}
+                    <div class="flex items-center justify-between gap-2 pt-1">
+                      <span class="text-muted">${esc(a.budgetCap)}</span>
+                      ${renderActionAffordance(repo, a.safeAction, a.deepLink, a.provider === "claude-code-schedule" ? "claude.ai/code/routines" : "Workflow", true)}
+                    </div>
+                  </div>
+                `).join("")}
+              </div>`
+          }
+        </section>
+
+        <!-- 3. Live Work Queues (2-Column Split) -->
+        <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <!-- Left: Merge Gate -->
+          <div class="rounded-lg border border-card surface-card overflow-hidden">
+            <div class="px-3.5 py-2.5 border-b border-subtle surface-content flex items-center justify-between">
+              <h2 class="text-xs font-semibold uppercase tracking-wide">Merge Gate (Agent PRs)</h2>
+              <span class="text-xs font-mono text-muted">${repo.mergeGate.length} open</span>
+            </div>
+            ${repo.mergeGate.length === 0
+              ? `<div class="p-4 text-xs text-muted">No open autonomous agent PRs.</div>`
+              : `<div class="divide-y divide-[var(--border)]">
+                  ${repo.mergeGate.map(pr => `
+                    <div class="p-3 text-xs space-y-1">
+                      <div class="flex items-start justify-between gap-2">
+                        <a href="${esc(pr.url)}" target="_blank" rel="noopener" class="font-medium text-[var(--link)] hover:underline">#${pr.number} ${esc(pr.title)} ↗</a>
+                        <div class="flex items-center gap-1 shrink-0">
+                          ${badge(pr.bucket === "high_risk" ? "merge:high-risk" : pr.bucket === "low_risk" ? "merge:low-risk" : "Untriaged", pr.bucket === "high_risk" ? "tone-info" : pr.bucket === "low_risk" ? "tone-success" : "tone-warning")}
+                          ${badge(pr.ciStatus === "failure" ? "CI Fail" : "CI Pass", pr.ciStatus === "failure" ? "tone-error" : "tone-success")}
+                        </div>
+                      </div>
+                      <div class="text-muted flex flex-wrap items-center justify-between gap-1">
+                        <span>${esc(pr.triageRule)}</span>
+                        <span class="font-mono">open ${formatHours(pr.ageHours)}</span>
+                      </div>
+                    </div>
+                  `).join("")}
+                </div>`
+            }
+          </div>
+
+          <!-- Right: Ready Queue & Stuck Issues -->
+          <div class="rounded-lg border border-card surface-card overflow-hidden">
+            <div class="px-3.5 py-2.5 border-b border-subtle surface-content flex items-center justify-between">
+              <h2 class="text-xs font-semibold uppercase tracking-wide">Ready Queue & Stuck Issues</h2>
+              <span class="text-xs font-mono text-muted">${repo.readyQueue.length} open</span>
+            </div>
+            ${repo.readyQueue.length === 0
+              ? `<div class="p-4 text-xs text-muted">No open ready-for-agent issues.</div>`
+              : `<div class="divide-y divide-[var(--border)]">
+                  ${repo.readyQueue.map(iss => `
+                    <div class="p-3 text-xs space-y-1.5 ${iss.state === "stuck" ? "bg-[color-mix(in_srgb,var(--warning)_8%,transparent)]" : ""}">
+                      <div class="flex items-start justify-between gap-2">
+                        <a href="${esc(iss.url)}" target="_blank" rel="noopener" class="font-medium text-[var(--foreground)] hover:text-[var(--link)] hover:underline">#${iss.number} ${esc(iss.title)} ↗</a>
+                        ${badge(
+                          iss.state === "stuck" ? "Stuck Issue" : iss.state === "blocked" ? "Blocked" : iss.state === "claimed_active" ? "Claimed" : "Unblocked",
+                          iss.state === "stuck" ? "tone-warning" : iss.state === "blocked" ? "tone-neutral" : iss.state === "claimed_active" ? "tone-info" : "tone-success"
+                        )}
+                      </div>
+                      <div class="flex flex-wrap items-center justify-between gap-2 text-muted">
+                        <div class="flex flex-wrap items-center gap-2">
+                          ${iss.assignees.length ? `<span>Assignee: <strong class="text-[var(--foreground)]">@${esc(iss.assignees.map(x => x.login).join(", "))}</strong></span>` : "<span>Unassigned</span>"}
+                          ${iss.linkedPr ? `<span class="text-[var(--link)]">Linked PR #${iss.linkedPr}</span>` : ""}
+                          ${iss.blockers.map(b => badge(`Blocked by ${b.isCrossRepo ? b.repo + "#" + b.number : "#" + b.number}`, b.isCrossRepo ? "tone-warning" : "tone-neutral")).join("")}
+                          <span class="font-mono">updated ${formatHours(iss.updatedHoursAgo)} ago</span>
+                        </div>
+                        ${iss.safeAction ? renderActionAffordance(repo, iss.safeAction, iss.url, "Unassign on GitHub", true) : ""}
+                      </div>
+                    </div>
+                  `).join("")}
+                </div>`
+            }
+          </div>
+        </section>
+
+        <!-- 4. Recent Runs & Observed Side Effects Timeline -->
+        <section class="rounded-lg border border-card surface-card overflow-hidden">
+          <div class="px-3.5 py-2.5 border-b border-subtle surface-content flex flex-wrap items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <h2 class="text-xs font-semibold uppercase tracking-wide">Recent Runs & Observed Side Effects</h2>
+              <span class="text-xs text-muted">Click any row for structured diagnostics</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 text-xs">
+              <label class="inline-flex items-center gap-1.5 cursor-pointer select-none px-2 py-1 rounded border border-subtle surface-bg">
+                <input type="checkbox" ${state.showIdleSkips ? "checked" : ""} onchange="toggleIdleSkips()" class="accent-[var(--primary)]" />
+                <span>Show Idle Skips (${hiddenIdleCount})</span>
+              </label>
+              <select onchange="setOutcomeFilter(this.value)" class="px-2 py-1 rounded border border-subtle surface-bg text-xs">
+                <option value="all" ${state.outcomeFilter === "all" ? "selected" : ""}>All outcomes</option>
+                <option value="Incomplete" ${state.outcomeFilter === "Incomplete" ? "selected" : ""}>Incomplete</option>
+                <option value="Failed" ${state.outcomeFilter === "Failed" ? "selected" : ""}>Failed</option>
+                <option value="Succeeded" ${state.outcomeFilter === "Succeeded" ? "selected" : ""}>Succeeded</option>
+                <option value="side_effect" ${state.outcomeFilter === "side_effect" ? "selected" : ""}>Observed Side Effects</option>
+              </select>
+              <div class="inline-flex rounded border border-subtle overflow-hidden">
+                ${["24h", "7d", "14d", "30d"].map(w => `<button onclick="setTimelineWindow('${w}')" class="px-2 py-1 cursor-pointer ${state.timelineWindow === w ? "btn-primary" : "surface-bg text-muted"}">${w}</button>`).join("")}
+              </div>
+            </div>
+          </div>
+          ${renderTimelineRows(repo, false)}
+        </section>
+      `;
+    }
+
+    // =========================================================================
+    // VARIANT B — COMMAND RAIL & MASTER-DETAIL SPLIT
+    // =========================================================================
+    function renderVariantB(repos, orgBudget, attention) {
+      const selectedRepo = state.selectedRepoId ? repos.find(r => r.id === state.selectedRepoId) : null;
+      const allAlerts = [...attention.tier1, ...attention.tier2, ...attention.tier3];
+      const filteredAlerts = state.bInboxTab === "all" ? allAlerts
+        : state.bInboxTab === "tier1" ? attention.tier1
+        : state.bInboxTab === "tier2" ? attention.tier2
+        : attention.tier3;
+      const activeAlert = filteredAlerts.find(a => a.id === state.bSelectedAlertId) || filteredAlerts[0] || null;
+
+      const railContent = `
+        <div class="p-3 border-b border-subtle flex items-center justify-between">
+          <div class="flex items-center gap-2">
+            <span class="w-2.5 h-2.5 rounded-full ${healthDot(attention.tier1.length ? "Broken" : "Degraded")}"></span>
+            <span class="font-bold text-sm">Agent Factory</span>
+          </div>
+          <span class="text-xs font-mono text-muted">v1</span>
+        </div>
+        <div class="p-2 space-y-1 text-xs">
+          <button onclick="selectRepo(null)" class="w-full px-2.5 py-2 rounded-md border border-transparent text-left flex items-center justify-between cursor-pointer ${!selectedRepo ? "row-active font-semibold" : "row-hover"}">
+            <span>Org Roll-Up</span>
+            <span class="font-mono tabular-nums">${attention.tier1.length ? `<span class="text-[var(--error)]">${attention.tier1.length}R</span> ` : ""}${attention.tier2.length ? `<span class="text-[var(--warning)]">${attention.tier2.length}A</span>` : ""}</span>
+          </button>
+          <div class="pt-2 px-2 text-muted uppercase tracking-wider font-semibold" style="font-size:11px;">Active Repos</div>
+          ${repos.filter(r => r.role === "active").map(r => `
+            <button onclick="selectRepo('${esc(r.id)}')" class="w-full px-2.5 py-2 rounded-md border border-transparent text-left flex items-center justify-between gap-2 cursor-pointer ${selectedRepo && selectedRepo.id === r.id ? "row-active font-semibold" : "row-hover"}">
+              <span class="flex items-center gap-2 min-w-0">
+                <span class="w-2 h-2 rounded-full shrink-0 ${healthDot(r.health)}"></span>
+                <span class="truncate">${esc(r.id)}</span>
+              </span>
+              <span class="text-muted font-mono tabular-nums shrink-0">${r.mergeGate.length ? r.mergeGate.length + " PR" : "—"}</span>
+            </button>
+          `).join("")}
+          <div class="pt-2 px-2 text-muted uppercase tracking-wider font-semibold" style="font-size:11px;">Auxiliary Repos</div>
+          ${repos.filter(r => r.role === "auxiliary").map(r => `
+            <button onclick="selectRepo('${esc(r.id)}')" class="w-full px-2.5 py-2 rounded-md border border-transparent text-left flex items-center justify-between gap-2 cursor-pointer ${selectedRepo && selectedRepo.id === r.id ? "row-active font-semibold" : "row-hover"}">
+              <span class="flex items-center gap-2 min-w-0">
+                <span class="w-2 h-2 rounded-full shrink-0 dot-neutral"></span>
+                <span class="truncate text-muted">${esc(r.id)}</span>
+              </span>
+              <span class="text-muted font-mono">Aux</span>
+            </button>
+          `).join("")}
+        </div>
+        <div class="mt-auto p-3 border-t border-subtle space-y-2">
+          ${renderBudgetBar(orgBudget, true)}
+          <div class="text-xs text-muted flex items-center justify-between pt-1">
+            <span>${state.actionsEnabled ? "Operator mode" : "v1 Read-Only"}</span>
+            <span class="font-mono">Sync 3m</span>
+          </div>
+        </div>
+      `;
+
+      return `
+        <div class="min-h-screen flex flex-col md:flex-row">
+          <!-- Mobile top switcher -->
+          <div class="md:hidden border-b border-subtle surface-sidebar px-3 py-2.5 flex items-center justify-between text-xs">
+            <button onclick="toggleMobileRail()" class="px-2.5 py-1 rounded btn-secondary cursor-pointer">☰ Repos (${selectedRepo ? esc(selectedRepo.id) : "Org Roll-Up"})</button>
+            ${badge(orgBudget.actualPct + "% Priv. Actions", healthTone(orgBudget.level))}
+          </div>
+          ${state.bMobileRailOpen ? `<div class="md:hidden border-b border-subtle surface-sidebar">${railContent}</div>` : ""}
+
+          <!-- Desktop Persistent Left Rail -->
+          <aside class="hidden md:flex md:flex-col w-64 shrink-0 border-r border-subtle surface-sidebar sticky top-0 h-screen overflow-y-auto">
+            ${railContent}
+          </aside>
+
+          <!-- Main Split Workspace -->
+          <main class="flex-1 min-w-0 p-4 md:p-6 space-y-5">
+            ${!selectedRepo ? `
+              <!-- ORG ROLL-UP SPLIT INBOX -->
+              <div class="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <h1 class="text-base font-bold">Org Triage Inbox & Fleet Split</h1>
+                  <p class="text-xs text-muted">Select an alert on the left to inspect context & actions without leaving the roll-up.</p>
+                </div>
+                <div class="flex items-center gap-2 text-xs">
+                  ${badge(`${attention.tier1.length} Broken`, attention.tier1.length ? "tone-error" : "tone-neutral")}
+                  ${badge(`${attention.tier2.length} Degraded`, attention.tier2.length ? "tone-warning" : "tone-neutral")}
+                  ${badge(`${attention.tier3.length} Human Review`, "tone-info")}
+                </div>
+              </div>
+
+              <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+                <!-- Left 7 cols: Tabbed Triage Inbox -->
+                <div class="xl:col-span-7 rounded-lg border border-card surface-card overflow-hidden">
+                  <div class="px-3 py-2 border-b border-subtle surface-content flex flex-wrap items-center gap-1.5 text-xs">
+                    ${[
+                      ["all", `All (${allAlerts.length})`],
+                      ["tier1", `Broken (${attention.tier1.length})`],
+                      ["tier2", `Degraded (${attention.tier2.length})`],
+                      ["tier3", `Human Review (${attention.tier3.length})`]
+                    ].map(([k, lbl]) => `
+                      <button onclick="setBInboxTab('${k}')" class="px-2.5 py-1 rounded cursor-pointer ${state.bInboxTab === k ? "btn-primary font-medium" : "text-muted row-hover"}">${lbl}</button>
+                    `).join("")}
+                  </div>
+                  <div class="divide-y divide-[var(--border)]">
+                    ${filteredAlerts.map(a => `
+                      <div onclick="selectBAlert('${esc(a.id)}')" class="p-3 cursor-pointer text-xs flex items-start justify-between gap-3 border-l-2 ${activeAlert && activeAlert.id === a.id ? "row-active border-l-[var(--primary)]" : "border-l-transparent row-hover"}">
+                        <div class="min-w-0 space-y-0.5">
+                          <div class="flex flex-wrap items-center gap-1.5">
+                            ${badge(a.tag, a.tier === 1 ? "tone-error" : a.tier === 2 ? "tone-warning" : "tone-info")}
+                            <span class="font-mono font-semibold">${esc(a.repoName)}</span>
+                          </div>
+                          <div class="font-medium text-[var(--foreground)]">${esc(a.title)}</div>
+                        </div>
+                        <span class="text-muted shrink-0">→</span>
+                      </div>
+                    `).join("")}
+                  </div>
+                </div>
+
+                <!-- Right 5 cols: Alert Context Inspector + Private Budget -->
+                <div class="xl:col-span-5 space-y-4">
+                  <div class="rounded-lg border border-card surface-card p-4 space-y-3 text-xs">
+                    <div class="text-muted uppercase tracking-wider font-semibold" style="font-size:11px;">Selected Alert Inspector</div>
+                    ${activeAlert ? (() => {
+                      const repo = repos.find(r => r.id === activeAlert.repoId);
+                      return `
+                        <div class="space-y-2">
+                          <div class="flex flex-wrap items-center gap-2">
+                            ${badge(activeAlert.tag, activeAlert.tier === 1 ? "tone-error" : activeAlert.tier === 2 ? "tone-warning" : "tone-info")}
+                            <span class="font-mono font-semibold">${esc(activeAlert.repoName)}</span>
+                          </div>
+                          <h3 class="text-sm font-semibold">${esc(activeAlert.title)}</h3>
+                          <p class="text-muted leading-relaxed">${esc(activeAlert.detail)}</p>
+                          <div class="pt-2 border-t border-subtle flex flex-wrap items-center gap-2">
+                            <button onclick="selectRepo('${esc(activeAlert.repoId)}')" class="px-2.5 py-1 rounded btn-secondary cursor-pointer">Open ${esc(activeAlert.repoId)} Repo →</button>
+                            ${activeAlert.inspectRun ? `<button onclick="openInspectDrawer('${esc(activeAlert.inspectRun.repoId)}','${esc(activeAlert.inspectRun.runId)}')" class="px-2.5 py-1 rounded border tone-info cursor-pointer">Gemini inspect ↗</button>` : ""}
+                            ${repo ? renderActionAffordance(repo, activeAlert.action, activeAlert.url, "Open on GitHub", false) : ""}
+                          </div>
+                        </div>
+                      `;
+                    })() : `<div class="text-muted">No alerts in this filter.</div>`}
+                  </div>
+
+                  <div class="rounded-lg border border-card surface-card p-4 space-y-3">
+                    ${renderBudgetBar(orgBudget, false)}
+                    <div class="pt-2 border-t border-subtle grid grid-cols-2 gap-2 text-xs">
+                      <div class="p-2 rounded surface-content border border-subtle">
+                        <div class="text-muted">fiber (private)</div>
+                        <div class="font-mono font-semibold mt-0.5">${repos.find(r => r.id === "fiber").privateActions.actualMin}m MTD</div>
+                      </div>
+                      <div class="p-2 rounded surface-content border border-subtle">
+                        <div class="text-muted">fiber-ideas (aux)</div>
+                        <div class="font-mono font-semibold mt-0.5">18m MTD</div>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ` : `
+              <!-- PER-REPO TABBED WORKSPACE (Variant B) -->
+              <div class="space-y-4">
+                <div class="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-subtle">
+                  <div class="space-y-1">
+                    <div class="flex flex-wrap items-center gap-2">
+                      <h1 class="text-base font-bold">${esc(selectedRepo.fullName)}</h1>
+                      ${badge(selectedRepo.health, healthTone(selectedRepo.health))}
+                      ${badge(selectedRepo.visibility, "tone-neutral")}
+                    </div>
+                    <p class="text-xs text-muted">${esc(selectedRepo.healthReasons.join(" · "))}</p>
+                  </div>
+                  <div class="inline-flex rounded-md border border-subtle overflow-hidden text-xs">
+                    ${[
+                      ["overview", "Overview & Queues"],
+                      ["timeline", `Runs & Side Effects (${selectedRepo.timeline.length})`],
+                      ["automations", `Automations (${selectedRepo.automations.length})`]
+                    ].map(([k, lbl]) => `
+                      <button onclick="setBRepoTab('${k}')" class="px-3 py-1.5 cursor-pointer ${state.bRepoTab === k ? "btn-primary font-medium" : "surface-card text-muted"}">${lbl}</button>
+                    `).join("")}
+                  </div>
+                </div>
+
+                ${state.bRepoTab === "overview" ? `
+                  <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+                    <div class="rounded-lg border border-card surface-card overflow-hidden">
+                      <div class="px-3.5 py-2.5 border-b border-subtle surface-content text-xs font-semibold flex justify-between">
+                        <span>Merge Gate</span><span class="font-mono text-muted">${selectedRepo.mergeGate.length}</span>
+                      </div>
+                      <div class="divide-y divide-[var(--border)]">
+                        ${selectedRepo.mergeGate.length ? selectedRepo.mergeGate.map(pr => `
+                          <div class="p-3 text-xs space-y-1">
+                            <div class="flex items-start justify-between gap-2">
+                              <a href="${esc(pr.url)}" target="_blank" rel="noopener" class="font-medium text-[var(--link)] hover:underline">#${pr.number} ${esc(pr.title)}</a>
+                              ${badge(pr.bucket === "high_risk" ? "high-risk" : pr.bucket === "low_risk" ? "low-risk" : "untriaged", pr.bucket === "high_risk" ? "tone-info" : pr.bucket === "low_risk" ? "tone-success" : "tone-warning")}
+                            </div>
+                            <div class="text-muted">${esc(pr.triageRule)}</div>
+                          </div>
+                        `).join("") : `<div class="p-4 text-xs text-muted">Clear.</div>`}
+                      </div>
+                    </div>
+                    <div class="rounded-lg border border-card surface-card overflow-hidden">
+                      <div class="px-3.5 py-2.5 border-b border-subtle surface-content text-xs font-semibold flex justify-between">
+                        <span>Ready Queue & Stuck Issues</span><span class="font-mono text-muted">${selectedRepo.readyQueue.length}</span>
+                      </div>
+                      <div class="divide-y divide-[var(--border)]">
+                        ${selectedRepo.readyQueue.length ? selectedRepo.readyQueue.map(iss => `
+                          <div class="p-3 text-xs space-y-1.5">
+                            <div class="flex items-start justify-between gap-2">
+                              <a href="${esc(iss.url)}" target="_blank" rel="noopener" class="font-medium hover:underline">#${iss.number} ${esc(iss.title)}</a>
+                              ${badge(iss.state === "stuck" ? "Stuck Issue" : iss.state, iss.state === "stuck" ? "tone-warning" : iss.state === "unblocked" ? "tone-success" : "tone-neutral")}
+                            </div>
+                            <div class="flex items-center justify-between gap-2 text-muted">
+                              <span>${iss.assignees.length ? "@" + iss.assignees.map(x => x.login).join(", ") : "Unassigned"} · ${formatHours(iss.updatedHoursAgo)} ago</span>
+                              ${iss.safeAction ? renderActionAffordance(selectedRepo, iss.safeAction, iss.url, "Open ↗", true) : ""}
+                            </div>
+                          </div>
+                        `).join("") : `<div class="p-4 text-xs text-muted">Empty.</div>`}
+                      </div>
+                    </div>
+                  </div>
+                ` : state.bRepoTab === "timeline" ? `
+                  <div class="rounded-lg border border-card surface-card overflow-hidden">
+                    <div class="px-3.5 py-2.5 border-b border-subtle surface-content flex flex-wrap items-center justify-between gap-2 text-xs">
+                      <span class="font-semibold">Click "Inspect" on any Gemini run to open the slide-over On-Demand Diagnostic drawer</span>
+                      <div class="flex items-center gap-2">
+                        <label class="inline-flex items-center gap-1.5 cursor-pointer">
+                          <input type="checkbox" ${state.showIdleSkips ? "checked" : ""} onchange="toggleIdleSkips()" />
+                          <span>Show Idle Skips</span>
+                        </label>
+                        ${["24h", "7d", "14d", "30d"].map(w => `<button onclick="setTimelineWindow('${w}')" class="px-2 py-0.5 rounded cursor-pointer ${state.timelineWindow === w ? "btn-primary" : "surface-bg text-muted"}">${w}</button>`).join("")}
+                      </div>
+                    </div>
+                    ${renderTimelineRows(selectedRepo, false)}
+                  </div>
+                ` : `
+                  <div class="space-y-3">
+                    ${selectedRepo.automations.map(a => `
+                      <div class="rounded-lg border border-card surface-card p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                        <div class="space-y-1">
+                          <div class="flex flex-wrap items-center gap-2">
+                            <span class="font-semibold text-sm">${esc(a.name)}</span>
+                            ${badge(a.mode, a.mode === "Side-effect only" ? "tone-info" : "tone-success")}
+                            ${a.quietUnobserved ? badge("Quiet (Unobserved)", "tone-warning") : a.workflowState === "disabled_inactivity" ? badge("disabled_inactivity", "tone-error") : a.latestOutcome ? badge(a.latestOutcome, outcomeTone(a.latestOutcome)) : ""}
+                            ${a.cronDelayMin && a.cronDelayMin > 15 ? badge(`Delayed +${formatMinutes(a.cronDelayMin)}`, a.cronDelayMin > 60 ? "tone-warning" : "tone-neutral") : ""}
+                          </div>
+                          <div class="text-muted font-mono">${esc(a.provider)} · ${esc(a.schedule)} · ${esc(a.budgetCap)}</div>
+                          ${a.sideEffectStatus ? `<div class="text-muted">${esc(a.sideEffectStatus)}</div>` : ""}
+                        </div>
+                        <div>${renderActionAffordance(selectedRepo, a.safeAction, a.deepLink, "Open ↗", false)}</div>
+                      </div>
+                    `).join("")}
+                  </div>
+                `}
+              </div>
+            `}
+          </main>
+        </div>
+      `;
+    }
+
+    // =========================================================================
+    // VARIANT C — COMPACT MISSION BOARD (High-Density Ops Matrix + Cockpit)
+    // =========================================================================
+    function renderVariantC(repos, orgBudget, attention) {
+      const selectedRepo = state.selectedRepoId ? repos.find(r => r.id === state.selectedRepoId) : null;
+
+      // Flatten every automation across all repos for single-viewport matrix
+      const fleetRows = [];
+      repos.forEach(r => {
+        if (r.role === "auxiliary") {
+          fleetRows.push({
+            repo: r,
+            auto: { name: "(Auxiliary — cross-repo blockers)", provider: "github-issues", mode: "Auxiliary", schedule: "n/a", latestOutcome: null, cronDelayMin: 0, deepLink: `https://github.com/${r.fullName}/issues` },
+            statusTag: "Auxiliary",
+            statusTone: "tone-neutral",
+            detail: `${r.readyQueue.length} active maps/blockers for fiber`
+          });
+          return;
+        }
+        r.automations.forEach(a => {
+          let statusTag = a.latestOutcome || "Observed";
+          let statusTone = a.latestOutcome ? outcomeTone(a.latestOutcome) : "tone-success";
+          if (a.workflowState === "disabled_inactivity") { statusTag = "disabled_inactivity"; statusTone = "tone-error"; }
+          else if (a.quietUnobserved) { statusTag = "Quiet (Unobserved)"; statusTone = "tone-warning"; }
+          fleetRows.push({
+            repo: r,
+            auto: a,
+            statusTag,
+            statusTone,
+            detail: a.sideEffectStatus || a.cronDelayNote || a.budgetCap
+          });
+        });
+      });
+
+      const visibleFleet = state.cMatrixFilter === "issues"
+        ? fleetRows.filter(x => x.statusTone === "tone-error" || x.statusTone === "tone-warning" || (x.auto.cronDelayMin && x.auto.cronDelayMin > 60))
+        : fleetRows;
+
+      return `
+        <!-- Single-Line Global Status Ticker -->
+        <header class="border-b border-subtle surface-card sticky top-0 z-20 font-mono text-xs">
+          <div class="max-w-[1440px] mx-auto px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center gap-2">
+              <button onclick="selectRepo(null)" class="font-bold cursor-pointer ${!selectedRepo ? "text-[var(--primary)] underline" : ""}">ORG:SNACKPACK</button>
+              <span class="text-muted">|</span>
+              ${repos.map((r, idx) => `
+                <button onclick="selectRepo('${esc(r.id)}')" class="px-1.5 py-0.5 rounded cursor-pointer inline-flex items-center gap-1 ${selectedRepo && selectedRepo.id === r.id ? "row-active font-bold" : "row-hover"}">
+                  <span class="w-1.5 h-1.5 rounded-full ${healthDot(r.health)}"></span>
+                  <span>${esc(r.id)}</span>
+                </button>
+              `).join("")}
+            </div>
+            <div class="flex flex-wrap items-center gap-3 tabular-nums">
+              <span class="${orgBudget.level === "Broken" ? "text-[var(--error)] font-bold" : orgBudget.level === "Degraded" ? "text-[var(--warning)] font-semibold" : "text-[var(--success)]"}">
+                PRIV:${orgBudget.actual}/${orgBudget.limit}m(${orgBudget.projectedPct}%p)
+              </span>
+              <span class="text-[var(--error)] font-semibold">R:${attention.tier1.length}</span>
+              <span class="text-[var(--warning)] font-semibold">A:${attention.tier2.length}</span>
+              <span class="text-[var(--link)]">REV:${attention.tier3.length}</span>
+              <span class="text-muted">${state.actionsEnabled ? "OP" : "RO"}</span>
+            </div>
+          </div>
+        </header>
+
+        <main class="max-w-[1440px] mx-auto px-3 py-3 space-y-3">
+          ${!selectedRepo ? `
+            <!-- ORG MATRIX + URGENT FEED (2-pane compact console) -->
+            <div class="grid grid-cols-1 xl:grid-cols-12 gap-3">
+              <!-- Left 8 cols: Cross-Repo Automation Fleet Matrix -->
+              <section class="xl:col-span-8 rounded border border-card surface-card overflow-hidden">
+                <div class="px-3 py-2 border-b border-subtle surface-content flex flex-wrap items-center justify-between gap-2 text-xs">
+                  <span class="font-mono font-semibold uppercase">Cross-Repo Automation Matrix (all 6 repos, 1 viewport)</span>
+                  <div class="inline-flex rounded border border-subtle overflow-hidden">
+                    <button onclick="setCMatrixFilter('all')" class="px-2 py-0.5 cursor-pointer ${state.cMatrixFilter === "all" ? "btn-primary" : "surface-bg text-muted"}">All (${fleetRows.length})</button>
+                    <button onclick="setCMatrixFilter('issues')" class="px-2 py-0.5 cursor-pointer ${state.cMatrixFilter === "issues" ? "btn-primary" : "surface-bg text-muted"}">Anomalies only</button>
+                  </div>
+                </div>
+                <div class="overflow-x-auto">
+                  <table class="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr class="border-b border-subtle text-muted font-mono">
+                        <th class="py-1.5 px-2.5">Repo</th>
+                        <th class="py-1.5 px-2.5">Automation</th>
+                        <th class="py-1.5 px-2.5">Mode</th>
+                        <th class="py-1.5 px-2.5">Status</th>
+                        <th class="py-1.5 px-2.5">Cron Delay</th>
+                        <th class="py-1.5 px-2.5">Action</th>
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-[var(--border)]">
+                      ${visibleFleet.map(row => `
+                        <tr onclick="selectRepo('${esc(row.repo.id)}')" class="cursor-pointer row-hover">
+                          <td class="py-2 px-2.5 font-mono font-semibold whitespace-nowrap">
+                            <span class="inline-block w-1.5 h-1.5 rounded-full mr-1 ${healthDot(row.repo.health)}"></span>${esc(row.repo.id)}
+                          </td>
+                          <td class="py-2 px-2.5">
+                            <div class="font-medium">${esc(row.auto.name)}</div>
+                            <div class="text-muted font-mono">${esc(row.auto.schedule)}</div>
+                          </td>
+                          <td class="py-2 px-2.5 whitespace-nowrap">${badge(row.auto.mode, row.auto.mode === "Side-effect only" ? "tone-info" : "tone-neutral")}</td>
+                          <td class="py-2 px-2.5 whitespace-nowrap">${badge(row.statusTag, row.statusTone)}</td>
+                          <td class="py-2 px-2.5 font-mono tabular-nums whitespace-nowrap">
+                            ${row.auto.cronDelayMin && row.auto.cronDelayMin > 15
+                              ? `<span class="${row.auto.cronDelayMin > 60 ? "text-[var(--warning)] font-semibold" : "text-muted"}">+${formatMinutes(row.auto.cronDelayMin)}</span>`
+                              : `<span class="text-muted">—</span>`}
+                          </td>
+                          <td class="py-2 px-2.5 whitespace-nowrap">
+                            ${renderActionAffordance(row.repo, row.auto.safeAction, row.auto.deepLink, "↗", true)}
+                          </td>
+                        </tr>
+                      `).join("")}
+                    </tbody>
+                  </table>
+                </div>
+              </section>
+
+              <!-- Right 4 cols: Compact Triage Queue (Broken + Stuck + Incomplete + Review) -->
+              <section class="xl:col-span-4 rounded border border-card surface-card overflow-hidden flex flex-col">
+                <div class="px-3 py-2 border-b border-subtle surface-content text-xs font-mono font-semibold uppercase flex justify-between">
+                  <span>Priority Triage Queue</span>
+                  <span class="text-muted">${attention.tier1.length + attention.tier2.length + attention.tier3.length} items</span>
+                </div>
+                <div class="divide-y divide-[var(--border)] text-xs">
+                  ${[...attention.tier1, ...attention.tier2, ...attention.tier3.slice(0, 4)].map(item => {
+                    const repo = repos.find(r => r.id === item.repoId);
+                    return `
+                      <div onclick="selectRepo('${esc(item.repoId)}')" class="p-2.5 cursor-pointer row-hover space-y-1">
+                        <div class="flex items-center justify-between gap-2">
+                          <div class="flex items-center gap-1.5 min-w-0">
+                            <span class="font-mono font-semibold">${esc(item.repoName)}</span>
+                            ${badge(item.tag, item.tier === 1 ? "tone-error" : item.tier === 2 ? "tone-warning" : "tone-info")}
+                          </div>
+                          ${item.inspectRun ? `<button onclick="event.stopPropagation(); openInspectDrawer('${esc(item.inspectRun.repoId)}','${esc(item.inspectRun.runId)}')" class="text-[var(--link)] hover:underline cursor-pointer shrink-0">Inspect</button>` : ""}
+                        </div>
+                        <div class="text-[var(--foreground)] leading-snug">${esc(item.title)}</div>
+                        <div class="flex items-center justify-between gap-2 text-muted">
+                          <span class="truncate">${esc(item.detail)}</span>
+                          ${repo && item.action ? renderActionAffordance(repo, item.action, item.url, "↗", true) : ""}
+                        </div>
+                      </div>
+                    `;
+                  }).join("")}
+                </div>
+              </section>
+            </div>
+          ` : `
+            <!-- PER-REPO 2-COLUMN ASYMMETRIC COCKPIT (Variant C) -->
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-3 items-start">
+              <!-- Left 5 cols: Pinned Vitals + Automations + Queues -->
+              <div class="lg:col-span-5 space-y-3">
+                <div class="rounded border border-card surface-card p-3 space-y-2 text-xs">
+                  <div class="flex items-center justify-between gap-2">
+                    <span class="font-mono font-bold text-sm">${esc(selectedRepo.fullName)}</span>
+                    ${badge(selectedRepo.health, healthTone(selectedRepo.health))}
+                  </div>
+                  <div class="text-muted">${esc(selectedRepo.healthReasons.join(" · "))}</div>
+                  ${selectedRepo.privateActions ? `<div class="pt-1 border-t border-subtle">${renderBudgetBar({
+                    actual: selectedRepo.privateActions.actualMin,
+                    agent: selectedRepo.privateActions.agentMin,
+                    otherCi: selectedRepo.privateActions.otherCiMin,
+                    projected: selectedRepo.privateActions.projectedMin,
+                    limit: INITIAL_DATA.orgPrivateBudgetLimitMin,
+                    actualPct: Math.round((selectedRepo.privateActions.actualMin / INITIAL_DATA.orgPrivateBudgetLimitMin) * 100),
+                    projectedPct: Math.round((selectedRepo.privateActions.projectedMin / INITIAL_DATA.orgPrivateBudgetLimitMin) * 100),
+                    level: orgBudget.level
+                  }, true)}</div>` : ""}
+                </div>
+
+                <!-- Compact Automations -->
+                <div class="rounded border border-card surface-card overflow-hidden">
+                  <div class="px-3 py-1.5 border-b border-subtle surface-content font-mono text-xs font-semibold uppercase">Automations (${selectedRepo.automations.length})</div>
+                  <div class="divide-y divide-[var(--border)] text-xs">
+                    ${selectedRepo.automations.map(a => `
+                      <div class="p-2.5 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="font-semibold">${esc(a.name)}</span>
+                            ${a.quietUnobserved ? badge("Quiet", "tone-warning") : a.workflowState === "disabled_inactivity" ? badge("Disabled", "tone-error") : a.latestOutcome ? badge(a.latestOutcome, outcomeTone(a.latestOutcome)) : badge("Side-effect", "tone-info")}
+                            ${a.cronDelayMin && a.cronDelayMin > 15 ? `<span class="font-mono text-[var(--warning)]">+${formatMinutes(a.cronDelayMin)}</span>` : ""}
+                          </div>
+                          <div class="text-muted font-mono truncate">${esc(a.schedule)} · ${esc(a.provider)}</div>
+                        </div>
+                        ${renderActionAffordance(selectedRepo, a.safeAction, a.deepLink, "↗", true)}
+                      </div>
+                    `).join("") || `<div class="p-3 text-xs text-muted">Auxiliary repo — no automations.</div>`}
+                  </div>
+                </div>
+
+                <!-- Compact Queues -->
+                <div class="rounded border border-card surface-card overflow-hidden">
+                  <div class="px-3 py-1.5 border-b border-subtle surface-content font-mono text-xs font-semibold uppercase">Merge Gate (${selectedRepo.mergeGate.length}) & Ready Queue (${selectedRepo.readyQueue.length})</div>
+                  <div class="divide-y divide-[var(--border)] text-xs">
+                    ${selectedRepo.readyQueue.filter(i => i.state === "stuck").map(iss => `
+                      <div class="p-2.5 bg-[color-mix(in_srgb,var(--warning)_10%,transparent)] flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <div class="font-semibold text-[var(--warning)]">STUCK #${iss.number} · @${esc(iss.assignees.map(x => x.login).join(","))} (${iss.updatedHoursAgo}h)</div>
+                          <div class="truncate">${esc(iss.title)}</div>
+                        </div>
+                        ${renderActionAffordance(selectedRepo, iss.safeAction, iss.url, "↗", true)}
+                      </div>
+                    `).join("")}
+                    ${selectedRepo.mergeGate.slice(0, 4).map(pr => `
+                      <div class="p-2.5 flex items-center justify-between gap-2">
+                        <div class="min-w-0">
+                          <a href="${esc(pr.url)}" target="_blank" rel="noopener" class="text-[var(--link)] hover:underline truncate block">PR #${pr.number} ${esc(pr.title)}</a>
+                          <span class="text-muted">${esc(pr.triageRule)}</span>
+                        </div>
+                        ${badge(pr.bucket === "high_risk" ? "H-Risk" : pr.bucket === "low_risk" ? "Auto" : "Untriaged", pr.bucket === "high_risk" ? "tone-info" : pr.bucket === "low_risk" ? "tone-success" : "tone-warning")}
+                      </div>
+                    `).join("")}
+                    ${selectedRepo.readyQueue.filter(i => i.state !== "stuck").slice(0, 4).map(iss => `
+                      <div class="p-2.5 flex items-center justify-between gap-2">
+                        <span class="truncate">#${iss.number} ${esc(iss.title)}</span>
+                        ${iss.blockers.length ? badge(`Blk ${iss.blockers[0].repo}#${iss.blockers[0].number}`, "tone-warning") : badge(iss.state, "tone-neutral")}
+                      </div>
+                    `).join("")}
+                  </div>
+                </div>
+              </div>
+
+              <!-- Right 7 cols: Full-Height Interleaved Timeline -->
+              <div class="lg:col-span-7 rounded border border-card surface-card overflow-hidden">
+                <div class="px-3 py-2 border-b border-subtle surface-content flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+                  <span class="font-semibold uppercase">Interleaved Runs & Observed Side Effects</span>
+                  <div class="flex items-center gap-2">
+                    <label class="inline-flex items-center gap-1 cursor-pointer">
+                      <input type="checkbox" ${state.showIdleSkips ? "checked" : ""} onchange="toggleIdleSkips()" />
+                      <span>Idle skips</span>
+                    </label>
+                    ${["24h", "7d", "14d", "30d"].map(w => `<button onclick="setTimelineWindow('${w}')" class="px-1.5 py-0.5 rounded cursor-pointer ${state.timelineWindow === w ? "btn-primary" : "surface-bg text-muted"}">${w}</button>`).join("")}
+                  </div>
+                </div>
+                ${renderTimelineRows(selectedRepo, true)}
+              </div>
+            </div>
+          `}
+        </main>
+      `;
+    }
+
+    // =========================================================================
+    // MODALS & DRAWERS (Safe Action Guardrails, Gemini Inspect, Audit Log)
+    // =========================================================================
+    function renderModalAndDrawer(repos, orgBudget) {
+      const modalRoot = document.getElementById("modal-root");
+      const drawerRoot = document.getElementById("drawer-root");
+
+      // Safe Action Confirmation Modal or Audit Log Modal
+      if (state.activeModal && state.activeModal.kind === "action") {
+        const { repoId, action } = state.activeModal.payload;
+        const repo = repos.find(r => r.id === repoId);
+        const needsRedBudgetOverride = Boolean(action.spendIncurringPrivateActions && orgBudget.level === "Broken");
+        const hasHumanAssignee = action.type === "unassign_stuck_issue" && (action.assignees || []).some(a => a.isHuman);
+        const isConflict = Boolean(action.runningConflict);
+
+        modalRoot.innerHTML = `
+          <div onclick="closeModal()" class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+            <div onclick="event.stopPropagation()" class="w-full max-w-lg rounded-xl border border-card surface-card shadow-2xl overflow-hidden text-xs">
+              <div class="px-4 py-3 border-b border-subtle surface-content flex items-center justify-between">
+                <div class="font-semibold text-sm flex items-center gap-2">
+                  <span>Confirm Safe Action</span>
+                  ${badge(action.type, "tone-info")}
+                </div>
+                <button onclick="closeModal()" class="text-muted hover:text-[var(--foreground)] cursor-pointer text-sm">✕</button>
+              </div>
+              <div class="p-4 space-y-3">
+                <div class="p-3 rounded border border-subtle surface-content space-y-1.5 font-mono">
+                  <div><span class="text-muted">Repo:</span> ${esc(repo.fullName)}</div>
+                  <div><span class="text-muted">Actor:</span> @brebory (Operator)</div>
+                  <div><span class="text-muted">Idempotency-Key:</span> af_${Date.now().toString(36)}</div>
+                  ${action.workflow ? `<div><span class="text-muted">Workflow:</span> ${esc(action.workflow)} (pinned ref: <strong>${esc(action.ref || "default")}</strong>)</div>` : ""}
+                  ${action.fixedInputs ? `<div><span class="text-muted">Fixed safe inputs:</span> ${esc(JSON.stringify(action.fixedInputs))}</div>` : ""}
+                  ${action.issueNumber ? `<div><span class="text-muted">Live Preconditions:</span> ready-for-agent ✓ · 0 linked PRs ✓ · stale ${action.staleHours}h &gt; 4h ✓</div>` : ""}
+                  ${action.workflowState ? `<div><span class="text-muted">Live Precondition:</span> state == ${esc(action.workflowState)} ✓ (manual disables blocked)</div>` : ""}
+                </div>
+
+                ${hasHumanAssignee ? `
+                  <div class="p-3 rounded border tone-warning space-y-1">
+                    <div class="font-semibold">⚠ Human-Assignee Warning</div>
+                    <p>This will unassign human maintainer(s): <strong>${esc(action.assignees.map(a => "@" + a.login).join(", "))}</strong> and post an attributing comment on #${action.issueNumber}.</p>
+                  </div>
+                ` : ""}
+
+                ${isConflict ? `
+                  <div class="p-3 rounded border tone-error space-y-1">
+                    <div class="font-semibold">409 Conflict — Already Running</div>
+                    <p>This automation already has an active <strong>Running</strong> execution. Server-side concurrency guard blocks duplicate dispatch.</p>
+                  </div>
+                ` : ""}
+
+                ${needsRedBudgetOverride ? `
+                  <label class="p-3 rounded border tone-error flex items-start gap-2 cursor-pointer">
+                    <input id="red-budget-override" type="checkbox" class="mt-0.5 accent-[var(--error)]" onchange="document.getElementById('confirm-action-btn').disabled = !this.checked" />
+                    <span><strong>Proceed despite Red private Actions budget</strong> (${orgBudget.actual}/${orgBudget.limit}m actual · ${orgBudget.projectedPct}% projected).</span>
+                  </label>
+                ` : ""}
+              </div>
+              <div class="px-4 py-3 border-t border-subtle surface-content flex items-center justify-end gap-2">
+                <button onclick="closeModal()" class="px-3 py-1.5 rounded btn-secondary cursor-pointer">Cancel</button>
+                <button id="confirm-action-btn" ${isConflict || needsRedBudgetOverride ? "disabled" : ""} onclick="executeSafeAction()" class="px-3 py-1.5 rounded btn-primary font-medium cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed">
+                  ${isConflict ? "Blocked (409)" : esc(action.label)}
+                </button>
+              </div>
+            </div>
+          </div>
+        `;
+      } else if (state.activeModal && state.activeModal.kind === "audit") {
+        modalRoot.innerHTML = `
+          <div onclick="closeModal()" class="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4">
+            <div onclick="event.stopPropagation()" class="w-full max-w-2xl rounded-xl border border-card surface-card shadow-2xl overflow-hidden text-xs">
+              <div class="px-4 py-3 border-b border-subtle surface-content flex items-center justify-between">
+                <span class="font-semibold text-sm">Action Audit Entries (NDJSON preview · in-memory)</span>
+                <button onclick="closeModal()" class="text-muted cursor-pointer text-sm">✕</button>
+              </div>
+              <div class="max-h-[60vh] overflow-y-auto divide-y divide-[var(--border)]">
+                ${state.auditLog.map(e => `
+                  <div class="p-3 space-y-1">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                      <span class="font-mono font-semibold">${esc(e.actionType)} · ${esc(e.repo)}</span>
+                      ${badge(e.outcome, e.outcome.includes("Blocked") ? "tone-error" : "tone-success")}
+                    </div>
+                    <div class="text-muted font-mono">${esc(e.ts)} · ${esc(e.actor)} · target=${esc(e.target)}</div>
+                    <div>${esc(e.note)}</div>
+                  </div>
+                `).join("")}
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        modalRoot.innerHTML = "";
+      }
+
+      // Slide-over On-Demand Diagnostic Drawer (Gemini inspect)
+      if (state.activeDrawer && state.activeDrawer.kind === "inspect") {
+        const { run, repo } = state.activeDrawer;
+        const p = run.diagnostics.inspectPayload;
+        const capPct = Math.round((p.tokenBreakdown.total / p.tokenBreakdown.cap) * 100);
+        drawerRoot.innerHTML = `
+          <div onclick="closeDrawer()" class="fixed inset-0 z-40 bg-black/45 flex justify-end">
+            <div onclick="event.stopPropagation()" class="w-full max-w-xl h-full surface-card border-l border-card shadow-2xl flex flex-col text-xs overflow-hidden">
+              <div class="px-4 py-3 border-b border-subtle surface-content flex items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <div class="flex items-center gap-2">
+                    <span class="font-bold text-sm">On-Demand Diagnostic</span>
+                    ${badge("Read-Only · v1", "tone-info")}
+                    ${badge(p.status === "incomplete" ? "Incomplete" : "Succeeded", p.status === "incomplete" ? "tone-warning" : "tone-success")}
+                  </div>
+                  <div class="font-mono text-muted truncate mt-0.5">GET /v1beta/interactions/${esc(p.interactionId)}</div>
+                </div>
+                <button onclick="closeDrawer()" class="px-2 py-1 rounded btn-secondary cursor-pointer">✕</button>
+              </div>
+              <div class="flex-1 overflow-y-auto p-4 space-y-4">
+                ${p.capWarning ? `<div class="p-3 rounded border tone-warning font-mono">⚠ ${esc(p.capWarning)}</div>` : ""}
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono">
+                  <div class="p-2.5 rounded border border-subtle surface-content">
+                    <div class="text-muted">Total Tokens</div>
+                    <div class="text-sm font-bold mt-0.5 ${capPct > 100 ? "text-[var(--warning)]" : ""}">${formatTokens(p.tokenBreakdown.total)}</div>
+                  </div>
+                  <div class="p-2.5 rounded border border-subtle surface-content">
+                    <div class="text-muted">Cap Usage</div>
+                    <div class="text-sm font-bold mt-0.5 ${capPct > 100 ? "text-[var(--warning)]" : ""}">${capPct}%</div>
+                  </div>
+                  <div class="p-2.5 rounded border border-subtle surface-content">
+                    <div class="text-muted">Cached</div>
+                    <div class="text-sm font-bold mt-0.5">${formatTokens(p.tokenBreakdown.cached)}</div>
+                  </div>
+                  <div class="p-2.5 rounded border border-subtle surface-content">
+                    <div class="text-muted">Duration</div>
+                    <div class="text-sm font-bold mt-0.5">${esc(p.duration)}</div>
+                  </div>
+                </div>
+                <div class="space-y-1.5">
+                  <div class="font-semibold">Token Breakdown (Structured — No Raw Log Dump)</div>
+                  <div class="p-3 rounded border border-subtle surface-content font-mono grid grid-cols-2 gap-1.5">
+                    <span>input_tokens: <strong>${p.tokenBreakdown.input.toLocaleString()}</strong></span>
+                    <span>cached_tokens: <strong>${p.tokenBreakdown.cached.toLocaleString()}</strong></span>
+                    <span>output_tokens: <strong>${p.tokenBreakdown.output.toLocaleString()}</strong></span>
+                    <span>thought_tokens: <strong>${p.tokenBreakdown.thought.toLocaleString()}</strong></span>
+                  </div>
+                </div>
+                <div class="space-y-2">
+                  <div class="font-semibold">Structured Step Highlights (${run.diagnostics.steps} total steps)</div>
+                  <div class="divide-y divide-[var(--border)] rounded border border-subtle overflow-hidden">
+                    ${p.stepTrace.map(s => `
+                      <div class="p-2.5 flex items-start justify-between gap-2 ${s.status === "incomplete" ? "bg-[color-mix(in_srgb,var(--warning)_12%,transparent)]" : ""}">
+                        <div class="space-y-0.5">
+                          <div class="flex items-center gap-1.5">
+                            <span class="font-mono text-muted">step ${s.step}</span>
+                            ${badge(s.tool, s.status === "incomplete" ? "tone-warning" : s.status === "warn" ? "tone-warning" : "tone-neutral")}
+                          </div>
+                          <div>${esc(s.summary)}</div>
+                        </div>
+                        <span class="font-mono text-muted shrink-0 tabular-nums">${formatTokens(s.tokens)}</span>
+                      </div>
+                    `).join("")}
+                  </div>
+                </div>
+              </div>
+              <div class="px-4 py-3 border-t border-subtle surface-content flex items-center justify-between">
+                <a href="${esc(run.url)}" target="_blank" rel="noopener" class="text-[var(--link)] hover:underline">Open full GitHub Actions logs ↗</a>
+                ${run.rerunAction ? renderActionAffordance(repo, run.rerunAction, run.url, "Open Run ↗", false) : ""}
+              </div>
+            </div>
+          </div>
+        `;
+      } else {
+        drawerRoot.innerHTML = "";
+      }
+    }
+
+    // =========================================================================
+    // INTERACTIONS & PROTOTYPE SWITCHER
+    // =========================================================================
+    function syncUrlVariant() {
+      try {
+        const u = new URL(window.location.href);
+        u.searchParams.set("variant", state.variant);
+        window.history.replaceState({}, "", u.toString());
+      } catch (_) {}
+    }
+
+    function cycleVariant(delta) {
+      const idx = VARIANTS.findIndex(v => v.key === state.variant);
+      const next = (idx + delta + VARIANTS.length) % VARIANTS.length;
+      state.variant = VARIANTS[next].key;
+      syncUrlVariant();
+      render();
+    }
+
+    function selectRepo(id) {
+      state.selectedRepoId = id;
+      state.bMobileRailOpen = false;
+      render();
+      window.scrollTo({ top: 0, behavior: "instant" });
+    }
+    function setOrgWindow(w) { state.orgWindow = w; render(); }
+    function setTimelineWindow(w) { state.timelineWindow = w; render(); }
+    function setOutcomeFilter(f) { state.outcomeFilter = f; render(); }
+    function toggleIdleSkips() { state.showIdleSkips = !state.showIdleSkips; render(); }
+    function toggleRunExpand(id) {
+      if (state.expandedRunIds.has(id)) state.expandedRunIds.delete(id);
+      else state.expandedRunIds.add(id);
+      render();
+    }
+    function toggleAttentionTier(t) {
+      if (state.expandedAttentionTiers.has(t)) state.expandedAttentionTiers.delete(t);
+      else state.expandedAttentionTiers.add(t);
+      render();
+    }
+    function setBInboxTab(t) { state.bInboxTab = t; state.bSelectedAlertId = null; render(); }
+    function selectBAlert(id) { state.bSelectedAlertId = id; render(); }
+    function setBRepoTab(t) { state.bRepoTab = t; render(); }
+    function toggleMobileRail() { state.bMobileRailOpen = !state.bMobileRailOpen; render(); }
+    function setCMatrixFilter(f) { state.cMatrixFilter = f; render(); }
+
+    function openInspectDrawer(repoId, runId) {
+      const repos = getEffectiveRepos();
+      const repo = repos.find(r => r.id === repoId);
+      const run = repo && repo.timeline.find(t => t.id === runId);
+      if (!run || !run.diagnostics || !run.diagnostics.inspectPayload) return;
+      state.activeDrawer = { kind: "inspect", run, repo };
+      state.auditLog.unshift({
+        ts: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+        actor: `@brebory (${state.actionsEnabled ? "Operator" : "Viewer"})`,
+        repo: repo.fullName,
+        actionType: "on_demand_diagnostic",
+        target: run.interactionId,
+        outcome: "Succeeded (read-only)",
+        note: `Fetched Gemini inspect for ${run.automation} #${run.runNumber}`
+      });
+      render();
+    }
+    function closeDrawer() { state.activeDrawer = null; render(); }
+
+    function openSafeActionModal(encoded) {
+      const payload = JSON.parse(decodeURIComponent(encoded));
+      state.activeModal = { kind: "action", payload };
+      render();
+    }
+    function closeModal() { state.activeModal = null; render(); }
+
+    function executeSafeAction() {
+      if (!state.activeModal || state.activeModal.kind !== "action") return;
+      const { repoId, action } = state.activeModal.payload;
+      const key = `${repoId}:${action.type}:${action.issueNumber || action.workflow || action.runId}`;
+      const cooldownSec = (action.type === "dispatch_workflow" || action.type === "rerun_failed_jobs") ? 60 : 10;
+      state.cooldowns[key] = Date.now() + cooldownSec * 1000;
+
+      if (action.type === "unassign_stuck_issue") {
+        state.unassignedIssues.add(`${repoId}#${action.issueNumber}`);
+      } else if (action.type === "reenable_workflow") {
+        state.reenabledWorkflows.add(`${repoId}/pr-triage`);
+      }
+
+      state.auditLog.unshift({
+        ts: new Date().toISOString().replace(/\.\d+Z$/, "Z"),
+        actor: "@brebory (Operator)",
+        repo: `snackpackgames/${repoId}`,
+        actionType: action.type,
+        target: action.issueNumber ? `#${action.issueNumber}` : (action.workflow || action.runId),
+        outcome: "Succeeded (simulated)",
+        note: action.type === "unassign_stuck_issue"
+          ? `Cleared human assignee(s) and posted attributing comment on #${action.issueNumber}. Cooldown ${cooldownSec}s.`
+          : `Executed allowlisted ${action.label} on pinned default branch. Cooldown ${cooldownSec}s.`
+      });
+
+      state.activeModal = null;
+      render();
+      setTimeout(() => render(), cooldownSec * 1000 + 200);
+    }
+
+    // =========================================================================
+    // VARIANT R — A+C MINIMAL (REFINED): Zero-Filler High-Signal Ops Layout
+    // Combines A's linear triage hierarchy with C's top-bar repo jump strip
+    // and compact single-line tabular density. Zero explanatory prose.
+    // =========================================================================
+    function setRPerRepoLayout(mode) { state.rPerRepoLayout = mode; render(); }
+
+    function shortRuleCode(ruleStr) {
+      if (!ruleStr) return "";
+      const m = ruleStr.match(/^([HL]\d+)\b/);
+      return m ? m[1] : "";
+    }
+
+    function shortAlertMeta(item) {
+      if (item.id === "budget-red") return `${item.title.match(/\d[\d,]* \/ [\d,]+ min/)?.[0] || "Red"}`;
+      if (item.tag === "Disabled") return "disabled_inactivity";
+      if (item.tag === "Quiet (Unobserved)") return "2 missed intervals";
+      if (item.tag.startsWith("Cron Delay")) return item.tag.replace("Cron Delay ", "") + " delay";
+      if (item.tag === "Stuck Issue") {
+        const m = item.detail.match(/(@\S+).*?(\d+h)/);
+        return m ? `${m[1]} · ${m[2]} stale` : "stale";
+      }
+      if (item.tag === "Incomplete Run") {
+        const m = item.title.match(/\(([^)]+)\)/);
+        return m ? m[1] : "token cap";
+      }
+      const rule = shortRuleCode(item.detail);
+      const age = item.detail.match(/open ([0-9dh ]+)/)?.[1]?.trim() || "";
+      return [rule, age].filter(Boolean).join(" · ");
+    }
+
+    function shortAlertTitle(item) {
+      if (item.id === "budget-red") return "Private Actions budget";
+      if (item.tag === "Disabled") return `${item.title.split(" ")[0]} workflow disabled`;
+      if (item.tag === "Quiet (Unobserved)") return `${item.title.replace(" silent across 2 expected intervals", "")}`;
+      if (item.tag.startsWith("Cron Delay")) return `${item.title.split(" ")[0]}`;
+      if (item.tag === "Incomplete Run") return `${item.title.split(" ")[0]} hit cap`;
+      return item.title.replace(/^PR /, "");
+    }
+
+    function renderVariantRTimeline(repo) {
+      const items = filterTimeline(repo);
+      const hiddenIdleCount = repo.timeline.filter(i => i.kind === "run" && i.outcome === "Idle Skipped").length;
+
+      return `
+        <section class="rounded-lg border border-card surface-card overflow-hidden">
+          <div class="px-3.5 py-2 border-b border-subtle surface-content flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span class="font-semibold">Runs & Side Effects</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <label class="inline-flex items-center gap-1.5 cursor-pointer select-none text-muted">
+                <input type="checkbox" ${state.showIdleSkips ? "checked" : ""} onchange="toggleIdleSkips()" class="accent-[var(--primary)]" />
+                <span>Idle skips (${hiddenIdleCount})</span>
+              </label>
+              <select onchange="setOutcomeFilter(this.value)" class="px-2 py-0.5 rounded border border-subtle surface-bg text-xs">
+                <option value="all" ${state.outcomeFilter === "all" ? "selected" : ""}>All</option>
+                <option value="Incomplete" ${state.outcomeFilter === "Incomplete" ? "selected" : ""}>Incomplete</option>
+                <option value="Failed" ${state.outcomeFilter === "Failed" ? "selected" : ""}>Failed</option>
+                <option value="Succeeded" ${state.outcomeFilter === "Succeeded" ? "selected" : ""}>Succeeded</option>
+                <option value="side_effect" ${state.outcomeFilter === "side_effect" ? "selected" : ""}>Side effects</option>
+              </select>
+              <div class="inline-flex rounded border border-subtle overflow-hidden">
+                ${["24h", "7d", "14d", "30d"].map(w => `<button onclick="setTimelineWindow('${w}')" class="px-2 py-0.5 cursor-pointer ${state.timelineWindow === w ? "btn-primary" : "surface-bg text-muted"}">${w}</button>`).join("")}
+              </div>
+            </div>
+          </div>
+          ${items.length === 0
+            ? `<div class="px-3.5 py-4 text-xs text-muted text-center">No matching runs.</div>`
+            : `<div class="divide-y divide-[var(--border)]">
+                ${items.map(item => {
+                  const isExp = state.expandedRunIds.has(item.id);
+                  const isSE = item.kind === "side_effect";
+                  const hasInspect = Boolean(item.diagnostics && item.diagnostics.inspectPayload);
+                  return `
+                    <div class="${isExp ? "surface-content" : ""}">
+                      <div onclick="toggleRunExpand('${esc(item.id)}')" class="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 cursor-pointer row-hover text-xs">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                          <span class="text-muted font-mono w-2.5">${isExp ? "▾" : "▸"}</span>
+                          <span class="font-mono text-muted tabular-nums w-16 shrink-0">${esc(item.ageLabel.replace(" ago", ""))}</span>
+                          <span class="font-semibold truncate">${esc(item.automation)}</span>
+                          ${isSE
+                            ? badge("Side-effect", "tone-info")
+                            : badge(item.outcome, outcomeTone(item.outcome))}
+                          ${item.cronDelayMin && item.cronDelayMin > 15
+                            ? `<span class="font-mono ${item.cronDelayMin > 60 ? "text-[var(--warning)] font-semibold" : "text-muted"}">+${formatMinutes(item.cronDelayMin)}</span>`
+                            : ""}
+                        </div>
+                        <div class="flex items-center gap-3 tabular-nums font-mono">
+                          ${isSE
+                            ? `<span class="font-sans text-muted truncate max-w-[240px]">${esc(item.subject)}</span>`
+                            : `<span class="text-muted">${esc(item.duration)}</span>
+                               <span class="${item.outcome === "Incomplete" ? "text-[var(--warning)] font-semibold" : "text-muted"}">${item.tokens !== null ? formatTokens(item.tokens) : "—"}</span>`}
+                          ${hasInspect ? `<button onclick="event.stopPropagation(); openInspectDrawer('${esc(repo.id)}','${esc(item.id)}')" class="font-sans px-2 py-0.5 rounded border tone-info font-medium cursor-pointer">Inspect</button>` : ""}
+                          <a href="${esc(item.url)}" target="_blank" rel="noopener" onclick="event.stopPropagation()" class="font-sans text-[var(--link)] hover:underline">↗</a>
+                        </div>
+                      </div>
+                      ${isExp ? `
+                        <div class="px-9 pb-2.5 pt-1.5 border-t border-subtle/60 text-xs space-y-1.5">
+                          ${item.diagnostics.capReason ? `<div class="px-2.5 py-1.5 rounded border tone-warning font-mono">${esc(item.diagnostics.capReason)}</div>` : ""}
+                          ${item.diagnostics.failedStep ? `<div class="px-2.5 py-1.5 rounded border tone-error font-mono">${esc(item.diagnostics.failedStep)}</div>` : ""}
+                          ${item.diagnostics.triageRule ? `<div class="px-2.5 py-1.5 rounded border tone-info font-mono">${esc(item.diagnostics.triageRule)}</div>` : ""}
+                          ${!item.diagnostics.capReason && !item.diagnostics.failedStep && !item.diagnostics.triageRule
+                            ? `<div class="text-muted">${esc(item.diagnostics.summary)}</div>` : ""}
+                          <div class="flex flex-wrap items-center justify-between gap-2 pt-0.5 text-muted">
+                            <div class="flex flex-wrap items-center gap-3 font-mono">
+                              <span>${esc(item.provider)}</span>
+                              ${item.diagnostics.steps ? `<span>${item.diagnostics.steps} steps</span>` : ""}
+                              <span>${esc(item.costLabel)}</span>
+                              ${(item.linked || []).map(l => `<a href="${esc(l.url)}" target="_blank" rel="noopener" class="font-sans text-[var(--link)] hover:underline">${esc(l.label)} ↗</a>`).join("")}
+                            </div>
+                            <div class="flex items-center gap-2 font-sans">
+                              ${hasInspect ? `<button onclick="openInspectDrawer('${esc(repo.id)}','${esc(item.id)}')" class="px-2 py-0.5 rounded border tone-info cursor-pointer">Gemini inspect</button>` : ""}
+                              ${item.rerunAction ? renderActionAffordance(repo, item.rerunAction, item.url, "GitHub ↗", true) : ""}
+                            </div>
+                          </div>
+                        </div>
+                      ` : ""}
+                    </div>
+                  `;
+                }).join("")}
+              </div>`}
+        </section>
+      `;
+    }
+
+    function renderVariantR(repos, orgBudget, attention) {
+      const selectedRepo = state.selectedRepoId ? repos.find(r => r.id === state.selectedRepoId) : null;
+      const orgHealth = orgBudget.level === "Broken" || attention.tier1.length ? "Broken" : attention.tier2.length ? "Degraded" : "Healthy";
+      const budgetBarTone = orgBudget.level === "Broken" ? "bar-error" : orgBudget.level === "Degraded" ? "bar-warning" : "bar-success";
+
+      // Slim top bar (C's quick-jump repo strip + inline private budget meter)
+      const topBar = `
+        <header class="border-b border-subtle surface-card sticky top-0 z-20">
+          <div class="max-w-7xl mx-auto px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+            <div class="flex flex-wrap items-center gap-1.5 min-w-0">
+              <button onclick="selectRepo(null)" class="font-bold text-sm cursor-pointer inline-flex items-center gap-2 pr-2 ${!selectedRepo ? "text-[var(--foreground)]" : "text-muted hover:text-[var(--foreground)]"}">
+                <span class="w-2 h-2 rounded-full ${healthDot(orgHealth)}"></span>
+                Agent Factory
+              </button>
+              <span class="text-muted hidden sm:inline">/</span>
+              <div class="flex flex-wrap items-center gap-1">
+                ${repos.map(r => `
+                  <button onclick="selectRepo('${esc(r.id)}')" class="px-2 py-1 rounded-md border border-transparent cursor-pointer inline-flex items-center gap-1.5 ${selectedRepo && selectedRepo.id === r.id ? "row-active font-semibold" : "text-muted row-hover"}">
+                    <span class="w-1.5 h-1.5 rounded-full ${healthDot(r.health)}"></span>
+                    <span>${esc(r.id)}</span>
+                  </button>
+                `).join("")}
+              </div>
+            </div>
+
+            <div class="flex flex-wrap items-center gap-3 shrink-0">
+              <!-- Compact Private Actions Meter -->
+              <div class="flex items-center gap-2 font-mono tabular-nums" title="Private Actions MTD: ${orgBudget.actual}/${orgBudget.limit}m (${orgBudget.agent}m agent + ${orgBudget.otherCi}m CI) · Projected ${orgBudget.projected}m (${orgBudget.projectedPct}%)">
+                <div class="w-16 h-1.5 rounded-full bg-[var(--secondary)] overflow-hidden">
+                  <div class="h-full ${budgetBarTone}" style="width:${Math.min(100, orgBudget.actualPct)}%"></div>
+                </div>
+                <span class="${orgBudget.level === "Broken" ? "text-[var(--error)] font-semibold" : orgBudget.level === "Degraded" ? "text-[var(--warning)] font-semibold" : "text-muted"}">${orgBudget.actual.toLocaleString()}/${orgBudget.limit.toLocaleString()}m</span>
+                <span class="text-muted">(${orgBudget.projectedPct}%p)</span>
+              </div>
+              ${!selectedRepo ? `
+                <div class="inline-flex rounded border border-subtle overflow-hidden">
+                  <button onclick="setOrgWindow('24h')" class="px-2 py-0.5 cursor-pointer ${state.orgWindow === "24h" ? "btn-primary" : "surface-bg text-muted"}">24h</button>
+                  <button onclick="setOrgWindow('7d')" class="px-2 py-0.5 cursor-pointer ${state.orgWindow === "7d" ? "btn-primary" : "surface-bg text-muted"}">7d</button>
+                </div>
+              ` : `
+                <div class="inline-flex rounded border border-subtle overflow-hidden">
+                  <button onclick="setRPerRepoLayout('stack')" class="px-2 py-0.5 cursor-pointer ${state.rPerRepoLayout === "stack" ? "btn-primary" : "surface-bg text-muted"}">Stack</button>
+                  <button onclick="setRPerRepoLayout('cockpit')" class="px-2 py-0.5 cursor-pointer ${state.rPerRepoLayout === "cockpit" ? "btn-primary" : "surface-bg text-muted"}">Cockpit</button>
+                </div>
+              `}
+            </div>
+          </div>
+        </header>
+      `;
+
+      // ORG ROLL-UP (Variant A structure, stripped to pure signal)
+      if (!selectedRepo) {
+        const renderTierGroup = (tierNum, label, tone, dot, items) => {
+          if (!items.length) return "";
+          const isExp = state.expandedAttentionTiers.has(tierNum);
+          const visible = isExp ? items : items.slice(0, 5);
+          const hidden = items.length - visible.length;
+          return `
+            <div>
+              <div class="px-3.5 py-1.5 border-b border-subtle surface-content flex items-center justify-between text-xs">
+                <span class="inline-flex items-center gap-2 font-semibold">
+                  <span class="w-2 h-2 rounded-full ${dot}"></span>
+                  ${esc(label)}
+                </span>
+                <span class="font-mono text-muted tabular-nums">${items.length}</span>
+              </div>
+              <div class="divide-y divide-[var(--border)]">
+                ${visible.map(item => {
+                  const repo = repos.find(r => r.id === item.repoId);
+                  return `
+                    <div onclick="selectRepo('${esc(item.repoId)}')" title="${esc(item.detail)}" class="px-3.5 py-2 flex flex-wrap items-center justify-between gap-2 cursor-pointer row-hover text-xs">
+                      <div class="flex items-center gap-2 min-w-0 flex-1">
+                        <span class="font-mono font-semibold w-24 shrink-0 truncate">${esc(item.repoName)}</span>
+                        ${badge(item.tag, tone)}
+                        <span class="truncate text-[var(--foreground)]">${esc(shortAlertTitle(item))}</span>
+                      </div>
+                      <div class="flex items-center gap-2.5 shrink-0">
+                        <span class="font-mono text-muted tabular-nums hidden sm:inline">${esc(shortAlertMeta(item))}</span>
+                        ${item.inspectRun ? `<button onclick="event.stopPropagation(); openInspectDrawer('${esc(item.inspectRun.repoId)}','${esc(item.inspectRun.runId)}')" class="px-2 py-0.5 rounded border tone-info cursor-pointer">Inspect</button>` : ""}
+                        ${repo ? renderActionAffordance(repo, item.action, item.url, "↗", true) : ""}
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+                ${hidden > 0 ? `<button onclick="toggleAttentionTier(${tierNum})" class="w-full py-1.5 text-xs text-[var(--link)] hover:underline cursor-pointer surface-content">+${hidden} more</button>` : ""}
+                ${isExp && items.length > 5 ? `<button onclick="toggleAttentionTier(${tierNum})" class="w-full py-1.5 text-xs text-muted hover:underline cursor-pointer surface-content">Show less</button>` : ""}
+              </div>
+            </div>
+          `;
+        };
+
+        return `
+          ${topBar}
+          <main class="max-w-7xl mx-auto px-4 py-5 space-y-5">
+            <!-- Needs Attention (Single Unified Card, 3 Hairline-Separated Tiers) -->
+            <section class="rounded-lg border border-card surface-card overflow-hidden">
+              ${renderTierGroup(1, "Broken", "tone-error", "dot-error", attention.tier1)}
+              ${renderTierGroup(2, "Degraded", "tone-warning", "dot-warning", attention.tier2)}
+              ${renderTierGroup(3, "Needs Review", "tone-info", "bar-info", attention.tier3)}
+            </section>
+
+            <!-- Repositories Table (1 scannable line per repo) -->
+            <section class="rounded-lg border border-card surface-card overflow-x-auto">
+              <table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="border-b border-subtle surface-content text-muted">
+                    <th class="py-2 px-3.5 font-medium">Repository</th>
+                    <th class="py-2 px-3 font-medium">Health</th>
+                    <th class="py-2 px-3 font-medium">Runs (${state.orgWindow})</th>
+                    <th class="py-2 px-3 font-medium">Ready Queue</th>
+                    <th class="py-2 px-3 font-medium">Merge Gate</th>
+                    <th class="py-2 px-3.5 font-medium text-right">Burn</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-[var(--border)]">
+                  ${repos.map(r => {
+                    const unblocked = r.readyQueue.filter(i => i.state === "unblocked").length;
+                    const stuck = r.readyQueue.filter(i => i.state === "stuck").length;
+                    const reviewPrs = r.mergeGate.filter(p => p.bucket === "high_risk").length;
+                    const untriagedPrs = r.mergeGate.filter(p => p.bucket === "untriaged").length;
+                    const autoPrs = r.mergeGate.filter(p => p.bucket === "low_risk").length;
+                    const usage = state.orgWindow === "7d" ? r.usage7d : r.usage24h;
+                    const prParts = [];
+                    if (reviewPrs) prParts.push(`<span class="text-[var(--link)] font-medium">${reviewPrs} review</span>`);
+                    if (untriagedPrs) prParts.push(`<span class="text-[var(--warning)]">${untriagedPrs} untriaged</span>`);
+                    if (autoPrs) prParts.push(`<span class="text-[var(--success)]">${autoPrs} auto</span>`);
+
+                    return `
+                      <tr onclick="selectRepo('${esc(r.id)}')" class="cursor-pointer row-hover">
+                        <td class="py-2.5 px-3.5 font-semibold whitespace-nowrap">
+                          <span>${esc(r.id)}</span>
+                          ${r.visibility === "private" ? `<span class="text-muted ml-1.5 font-normal" title="Private repo">🔒</span>` : ""}
+                        </td>
+                        <td class="py-2.5 px-3 whitespace-nowrap">${badge(r.health, healthTone(r.health))}</td>
+                        <td class="py-2.5 px-3 whitespace-nowrap">${r.role === "auxiliary" ? `<span class="text-muted">—</span>` : renderRunSummaryCompact(r, state.orgWindow)}</td>
+                        <td class="py-2.5 px-3 tabular-nums whitespace-nowrap">
+                          ${r.role === "auxiliary"
+                            ? `<span class="text-muted">${r.readyQueue.length} maps</span>`
+                            : (unblocked || stuck)
+                              ? `${unblocked ? `${unblocked} ready` : ""}${unblocked && stuck ? " · " : ""}${stuck ? `<span class="text-[var(--warning)] font-semibold">${stuck} stuck</span>` : ""}`
+                              : `<span class="text-muted">—</span>`}
+                        </td>
+                        <td class="py-2.5 px-3 tabular-nums whitespace-nowrap">${prParts.length ? prParts.join(' <span class="text-muted">·</span> ') : `<span class="text-muted">—</span>`}</td>
+                        <td class="py-2.5 px-3.5 font-mono tabular-nums text-right whitespace-nowrap">
+                          ${r.privateActions
+                            ? `<span>${r.privateActions.actualMin.toLocaleString()}m</span> <span class="text-muted">(${Math.round((r.privateActions.projectedMin / INITIAL_DATA.orgPrivateBudgetLimitMin) * 100)}%p)</span>`
+                            : usage.apiUsd > 0
+                              ? `$${usage.apiUsd.toFixed(2)}`
+                              : `<span class="text-muted">—</span>`}
+                        </td>
+                      </tr>
+                    `;
+                  }).join("")}
+                </tbody>
+              </table>
+            </section>
+          </main>
+        `;
+      }
+
+      // PER-REPO VIEW (Zero filler, supports Stack [A] or Cockpit [C] toggle)
+      const usage = state.timelineWindow === "24h" ? selectedRepo.usage24h : selectedRepo.usage7d;
+
+      const automationsSection = `
+        <section class="rounded-lg border border-card surface-card overflow-x-auto">
+          <div class="px-3.5 py-2 border-b border-subtle surface-content flex items-center justify-between text-xs">
+            <span class="font-semibold">Automations</span>
+            <span class="font-mono text-muted">${selectedRepo.automations.length}</span>
+          </div>
+          ${selectedRepo.automations.length === 0
+            ? `<div class="px-3.5 py-3 text-xs text-muted">Auxiliary repo.</div>`
+            : `<table class="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr class="border-b border-subtle text-muted">
+                    <th class="py-1.5 px-3.5 font-medium">Name</th>
+                    <th class="py-1.5 px-3 font-medium">Mode</th>
+                    <th class="py-1.5 px-3 font-medium">Schedule</th>
+                    <th class="py-1.5 px-3 font-medium">Latest</th>
+                    <th class="py-1.5 px-3 font-medium">Delay</th>
+                    <th class="py-1.5 px-3.5 font-medium text-right">Action</th>
+                  </tr>
+                </thead>
+                <tbody class="divide-y divide-[var(--border)]">
+                  ${selectedRepo.automations.map(a => `
+                    <tr class="row-hover" title="${esc(a.sideEffectStatus || a.cronDelayNote || a.budgetCap)}">
+                      <td class="py-2 px-3.5 font-semibold whitespace-nowrap">${esc(a.name)}</td>
+                      <td class="py-2 px-3 text-muted whitespace-nowrap">${esc(a.mode)}</td>
+                      <td class="py-2 px-3 font-mono text-muted whitespace-nowrap">${esc(a.schedule.split(" (")[0])}</td>
+                      <td class="py-2 px-3 whitespace-nowrap">
+                        ${a.quietUnobserved
+                          ? badge("Quiet (Unobserved)", "tone-warning")
+                          : a.workflowState === "disabled_inactivity"
+                            ? badge("Disabled", "tone-error")
+                            : a.latestOutcome
+                              ? badge(a.latestOutcome, outcomeTone(a.latestOutcome))
+                              : badge("Observed", "tone-success")}
+                      </td>
+                      <td class="py-2 px-3 font-mono tabular-nums whitespace-nowrap">
+                        ${a.cronDelayMin && a.cronDelayMin > 15
+                          ? `<span class="${a.cronDelayMin > 60 ? "text-[var(--warning)] font-semibold" : "text-muted"}">+${formatMinutes(a.cronDelayMin)}</span>`
+                          : `<span class="text-muted">—</span>`}
+                      </td>
+                      <td class="py-2 px-3.5 text-right whitespace-nowrap">
+                        ${renderActionAffordance(selectedRepo, a.safeAction, a.deepLink, "↗", true)}
+                      </td>
+                    </tr>
+                  `).join("")}
+                </tbody>
+              </table>`}
+        </section>
+      `;
+
+      const mergeGateCard = `
+        <div class="rounded-lg border border-card surface-card overflow-hidden">
+          <div class="px-3.5 py-2 border-b border-subtle surface-content flex items-center justify-between text-xs">
+            <span class="font-semibold">Merge Gate</span>
+            <span class="font-mono text-muted">${selectedRepo.mergeGate.length}</span>
+          </div>
+          ${selectedRepo.mergeGate.length === 0
+            ? `<div class="px-3.5 py-3 text-xs text-muted">Clear.</div>`
+            : `<div class="divide-y divide-[var(--border)]">
+                ${selectedRepo.mergeGate.map(pr => {
+                  const code = shortRuleCode(pr.triageRule);
+                  return `
+                    <div class="px-3.5 py-2 flex items-center justify-between gap-2 text-xs row-hover" title="${esc(pr.triageRule)}">
+                      <a href="${esc(pr.url)}" target="_blank" rel="noopener" class="truncate font-medium text-[var(--link)] hover:underline min-w-0">#${pr.number} ${esc(pr.title)}</a>
+                      <div class="flex items-center gap-1.5 shrink-0 font-mono">
+                        ${badge(pr.bucket === "high_risk" ? (code || "High-Risk") : pr.bucket === "low_risk" ? "Auto" : "Untriaged", pr.bucket === "high_risk" ? "tone-info" : pr.bucket === "low_risk" ? "tone-success" : "tone-warning")}
+                        <span class="${pr.ciStatus === "failure" ? "text-[var(--error)] font-bold" : "text-[var(--success)]"}" title="CI ${pr.ciStatus}">${pr.ciStatus === "failure" ? "✕" : "●"}</span>
+                        <span class="text-muted tabular-nums w-8 text-right">${formatHours(pr.ageHours)}</span>
+                      </div>
+                    </div>
+                  `;
+                }).join("")}
+              </div>`}
+        </div>
+      `;
+
+      const readyQueueCard = `
+        <div class="rounded-lg border border-card surface-card overflow-hidden">
+          <div class="px-3.5 py-2 border-b border-subtle surface-content flex items-center justify-between text-xs">
+            <span class="font-semibold">Ready Queue</span>
+            <span class="font-mono text-muted">${selectedRepo.readyQueue.length}</span>
+          </div>
+          ${selectedRepo.readyQueue.length === 0
+            ? `<div class="px-3.5 py-3 text-xs text-muted">Empty.</div>`
+            : `<div class="divide-y divide-[var(--border)]">
+                ${selectedRepo.readyQueue.map(iss => `
+                  <div class="px-3.5 py-2 flex items-center justify-between gap-2 text-xs ${iss.state === "stuck" ? "bg-[color-mix(in_srgb,var(--warning)_9%,transparent)]" : "row-hover"}">
+                    <div class="min-w-0 flex items-center gap-2">
+                      <a href="${esc(iss.url)}" target="_blank" rel="noopener" class="truncate font-medium hover:text-[var(--link)] hover:underline">#${iss.number} ${esc(iss.title)}</a>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                      ${iss.state === "stuck" ? `<span class="font-mono text-[var(--warning)]">@${esc(iss.assignees.map(x => x.login).join(","))} · ${iss.updatedHoursAgo}h</span>` : ""}
+                      ${iss.blockers.length ? badge(`${iss.blockers[0].isCrossRepo ? iss.blockers[0].repo + "#" : "#"}${iss.blockers[0].number}`, iss.blockers[0].isCrossRepo ? "tone-warning" : "tone-neutral") : ""}
+                      ${iss.state !== "blocked" ? badge(iss.state === "stuck" ? "Stuck" : iss.state === "claimed_active" ? `PR #${iss.linkedPr}` : "Ready", iss.state === "stuck" ? "tone-warning" : iss.state === "claimed_active" ? "tone-info" : "tone-success") : ""}
+                      ${iss.safeAction ? renderActionAffordance(selectedRepo, iss.safeAction, iss.url, "↗", true) : ""}
+                    </div>
+                  </div>
+                `).join("")}
+              </div>`}
+        </div>
+      `;
+
+      const repoHeader = `
+        <div class="flex flex-wrap items-center justify-between gap-3 pb-1">
+          <div class="flex flex-wrap items-center gap-2">
+            <h1 class="text-base font-bold">${esc(selectedRepo.fullName)}</h1>
+            ${badge(selectedRepo.health, healthTone(selectedRepo.health))}
+            ${selectedRepo.visibility === "private" ? badge("private", "tone-neutral") : ""}
+          </div>
+          <div class="flex flex-wrap items-center gap-3 text-xs font-mono tabular-nums">
+            ${selectedRepo.privateActions ? `
+              <span class="${orgBudget.level === "Broken" ? "text-[var(--error)] font-semibold" : "text-[var(--warning)] font-semibold"}">
+                ${selectedRepo.privateActions.actualMin}m MTD (${selectedRepo.privateActions.agentMin}m agent + ${selectedRepo.privateActions.otherCiMin}m CI · ${Math.round((selectedRepo.privateActions.projectedMin / INITIAL_DATA.orgPrivateBudgetLimitMin) * 100)}% proj)
+              </span>
+            ` : ""}
+            ${usage.apiUsd > 0 ? `<span>API est. $${usage.apiUsd.toFixed(2)} (${state.timelineWindow})</span>` : ""}
+          </div>
+        </div>
+      `;
+
+      return `
+        ${topBar}
+        <main class="max-w-7xl mx-auto px-4 py-4 space-y-4">
+          ${repoHeader}
+          ${state.rPerRepoLayout === "stack" ? `
+            ${automationsSection}
+            <section class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+              ${mergeGateCard}
+              ${readyQueueCard}
+            </section>
+            ${renderVariantRTimeline(selectedRepo)}
+          ` : `
+            <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
+              <div class="lg:col-span-5 space-y-4">
+                ${automationsSection}
+                ${mergeGateCard}
+                ${readyQueueCard}
+              </div>
+              <div class="lg:col-span-7">
+                ${renderVariantRTimeline(selectedRepo)}
+              </div>
+            </div>
+          `}
+        </main>
+      `;
+    }
+
+    function render() {
+      const repos = getEffectiveRepos();
+      const orgBudget = getOrgPrivateBudget(repos);
+      const attention = buildNeedsAttention(repos, orgBudget);
+
+      const app = document.getElementById("app");
+      if (state.variant === "R") app.innerHTML = renderVariantR(repos, orgBudget, attention);
+      else if (state.variant === "A") app.innerHTML = renderVariantA(repos, orgBudget, attention);
+      else if (state.variant === "B") app.innerHTML = renderVariantB(repos, orgBudget, attention);
+      else app.innerHTML = renderVariantC(repos, orgBudget, attention);
+
+      renderModalAndDrawer(repos, orgBudget);
+
+      const vMeta = VARIANTS.find(v => v.key === state.variant);
+      document.getElementById("variant-label").textContent = `${vMeta.key}: ${vMeta.name}`;
+      document.getElementById("toggle-actions-mode").textContent = state.actionsEnabled ? "Mode: v1.1+ Operator" : "Mode: v1 Read-Only";
+      document.getElementById("toggle-budget-stress").textContent = state.budgetStressRed ? "Budget: Red Drill (95%)" : "Budget: Real (Amber 87%)";
+      document.getElementById("open-audit-btn").textContent = `Audit (${state.auditLog.length})`;
+    }
+
+    document.getElementById("prev-variant").addEventListener("click", () => cycleVariant(-1));
+    document.getElementById("next-variant").addEventListener("click", () => cycleVariant(1));
+    document.getElementById("toggle-actions-mode").addEventListener("click", () => { state.actionsEnabled = !state.actionsEnabled; render(); });
+    document.getElementById("toggle-budget-stress").addEventListener("click", () => { state.budgetStressRed = !state.budgetStressRed; render(); });
+    document.getElementById("open-audit-btn").addEventListener("click", () => { state.activeModal = { kind: "audit" }; render(); });
+
+    document.addEventListener("keydown", e => {
+      if (["INPUT", "TEXTAREA", "SELECT"].includes(document.activeElement?.tagName) || document.activeElement?.isContentEditable) return;
+      if (e.key === "Escape") { state.activeModal = null; state.activeDrawer = null; render(); return; }
+      if (state.activeModal || state.activeDrawer) return;
+      if (e.key === "ArrowLeft") { e.preventDefault(); cycleVariant(-1); }
+      if (e.key === "ArrowRight") { e.preventDefault(); cycleVariant(1); }
+    });
+
+    render();
+  </script>
+</body>
+</html>
