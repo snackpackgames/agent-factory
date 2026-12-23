@@ -1,0 +1,46 @@
+name: Claude Schedule Prompt Sync Check
+
+on:
+  pull_request:
+    paths:
+      - ".agent-factory/**"
+      - ".github/workflows/claude-schedule-sync.yml"
+  push:
+    branches: [main]
+    paths:
+      - ".agent-factory/**"
+      - ".github/workflows/claude-schedule-sync.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: claude-schedule-sync-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check-rendered-prompts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate factory strictly
+        uses: ./
+        with:
+          command: validate
+          dir: .agent-factory
+          strict: "true"
+
+      - name: Verify checked-in rendered prompts are up to date
+        uses: ./
+        with:
+          command: render
+          dir: .agent-factory
+          provider: claude-schedule
+          check: "true"
+
+      - name: Run factory doctor
+        uses: ./
+        with:
+          command: doctor
+          dir: .agent-factory

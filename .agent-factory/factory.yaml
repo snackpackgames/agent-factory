@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/factory.schema.json
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: agent-factory
+  repo: snackpackgames/agent-factory
+  default_branch: main
+
+providers:
+  claude-schedule:
+    type: claude-code-schedule
+    render_dir: .agent-factory/rendered
+
+defaults:
+  provider: claude-schedule
+  time_zone: America/New_York
+
+guardrails:
+  branch_root: af/
+  frozen_paths:
+    - .agent-factory/**
+    - .github/workflows/agent-pr-check.yml
+    - .github/workflows/claude-schedule-sync.yml
