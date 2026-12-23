@@ -1,6 +1,6 @@
 # Agent Factory
 
-Autonomous agent orchestration and multi-repo operational observability across GitHub repositories and agent providers.
+Autonomous agent orchestration, the shared agent pipeline it distributes to **Adopter** repositories, and multi-repo operational observability across GitHub repositories and agent providers.
 
 ## Language
 
@@ -97,3 +97,65 @@ _Avoid_: Guest, anonymous user
 **Operator**:
 An authenticated dashboard role permitted both to inspect observability data and to invoke guarded Safe Actions when write execution is enabled.
 _Avoid_: Superuser, repo admin
+
+### Distribution
+
+**Adopter**:
+A repository that runs the shared agent pipeline, such as `fiber`, `Rubbley`, or `ansible`.
+_Avoid_: Consumer, downstream, game repo (when meaning the pipeline relationship)
+
+**Central Artifact**:
+Pipeline logic that runs only inside a GitHub Actions job and that an Adopter calls by reference at a pinned version, never copies.
+_Avoid_: Shared workflow, upstream script
+
+**Rendered Artifact**:
+A file produced from agent-factory's canonical source and checked into an Adopter because an agent must read it in a local checkout.
+_Avoid_: Synced file, vendored file, generated file
+
+**Repo-Owned Artifact**:
+A file that belongs to one Adopter alone and that the pipeline only calls through a declared Extension Hook.
+_Avoid_: Local override, customization
+
+**Extension Hook**:
+A declared point where an Adopter adds its own gate or check to the shared pipeline.
+_Avoid_: Plugin, override
+
+**Template Parameter**:
+A per-Adopter value that the shared pipeline is written against, such as the base branch or the docs root.
+_Avoid_: Setting, config var
+
+### Standards
+
+**OFS-Aligned**:
+Adopting the Open Factory Spec's file formats for skills, scorers, and repositories without claiming conformance to the spec as a whole.
+_Avoid_: OFS-conformant, OFS-compatible
+
+### Pipeline
+
+**Routine**:
+An LLM-backed recurring workflow declared in an Adopter's factory configuration (`implement`, `wayfinding`, `fixup`, or `pr-triage`).
+_Avoid_: Job, cron, scheduled task (when referring to an LLM automation)
+
+**Pipeline Stage**:
+A model-free GitHub Actions workflow (`agent-merge` or `factory-metrics`) shipped as a Central Artifact alongside Routines.
+_Avoid_: Automation (for model-free stages)
+
+**PR Triage**:
+Merge-risk classification of a pull request into `merge:low-risk` or `merge:high-risk` to decide whether it may auto-merge or needs human review.
+_Avoid_: Triage (bare; conflicts with OFS issue-intake triage), code review
+
+**Validity Gate**:
+Base-ref enforcement (`check-pr`) that an unattended agent pull request respects `frozen_paths`, its run contract, and verify commands, failing CI on violation.
+_Avoid_: Risk triage, linter
+
+**Scorer**:
+An OFS-Aligned rubric file (`scorer.md`) used to classify pull request risk in live PR Triage and offline replay evals.
+_Avoid_: Judge prompt (for the canonical artifact), metrics report
+
+**Provenance Marker**:
+The lightweight `agent-provenance v1` pull request footer identifying which Routine (or interactive session) authored a pull request.
+_Avoid_: Result block, provenance header
+
+**Result Block**:
+The structured `agent-factory:result` JSON block at the end of an unattended agent pull request, proving the run satisfied its declared contract for the Validity Gate.
+_Avoid_: Run Receipt (the CI-hosted usage summary), provenance header
