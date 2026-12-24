@@ -88,6 +88,7 @@ jobs:
           go test -run=^$ -fuzz=FuzzCompileGlob -fuzztime=5s ./internal/config
           go test -run=^$ -fuzz=FuzzParseResultBlock -fuzztime=5s ./internal/prcheck
           go test -run=^$ -fuzz=FuzzTriggerWireDecoding -fuzztime=5s ./internal/gemini
+          go test -run=^$ -fuzz=FuzzRedactSecrets -fuzztime=5s ./internal/observability
 
   examples-and-action:
     runs-on: ubuntu-latest
