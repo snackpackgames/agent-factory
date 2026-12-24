@@ -18,12 +18,17 @@ You are running the autonomous `implement` routine for `snackpackgames/agent-fac
    - Uphold all `AGENTS.md` invariants: zero extra `go.mod` dependencies beyond Go stdlib + `gopkg.in/yaml.v3`, exact bijective `schemas/*.json` lockstep, `CapabilitiesFor` provider routing, Windows-safe `t.Cleanup` for temp git repos/files, and zero private org repo names, personal emails, or secrets in public files.
    - Use canonical `GLOSSARY.md` vocabulary across code, docs, and tests.
 6. **Verify thoroughly:** Run every verification command below plus any new fuzz or smoke checks required by the issue. All must pass before opening a PR.
-7. **Open the pull request:**
+7. **Open the pull request as a draft** (`gh pr create --draft`):
    - Target `main` with a Conventional Commit title matching the issue.
    - Follow `.github/pull_request_template.md` (`## Summary` with `Closes #<n>`, `## Evidence` with concrete Before/After output, `## Merge Danger` with `**Door:**` and `**Blast Radius:**`).
    - Apply the issue's GitHub milestone (`--milestone`) and appropriate label(s) (`--label`).
-   - End the PR body with the `<!-- agent-factory:result ... -->` JSON block specified below (do **not** use `routine=interactive`).
-8. **If blocked or unable to pass verification within scope:** Do not open a broken PR. Post a concise diagnostic comment on the issue explaining the blocker, unassign yourself (`gh issue edit <n> --remove-assignee @me`), and exit cleanly.
+   - End the PR body with the `<!-- agent-factory:result ... -->` JSON block specified below (do **not** use `routine=interactive`). Any criterion you can verify only in CI (such as the Windows test job) starts as `"met": false` with evidence saying it is waiting on CI.
+   - The Agent PR Check skips draft pull requests, so the draft gives CI a chance to run before the guardrail check judges the result block.
+8. **Wait for CI, then mark ready:**
+   - Wait for every CI check on the pull request's head commit to finish (`gh pr checks <pr> --watch`).
+   - If a check fails, fix it within scope, push, re-run the verification commands, and wait again.
+   - Once every check passes, update the result block: set each CI-only criterion to `"met": true` only if the CI run proves it, and put the passing run's URL in its evidence. Then mark the pull request ready (`gh pr ready <pr>`), which starts the Agent PR Check.
+9. **If blocked or unable to pass verification within scope:** Do not leave a broken PR. Close any draft you opened (`gh pr close <pr> --delete-branch`), post a concise diagnostic comment on the issue explaining the blocker, unassign yourself (`gh issue edit <n> --remove-assignee @me`), and exit cleanly.
 
 
 ---
@@ -70,7 +75,7 @@ Run every command below from the repository root. All must exit 0. They are re-r
 <!-- agent-factory:result
 {
   "automation": "agent-factory/implement",
-  "prompt_sha256": "6d01ac12c82040125b9e968bc35162171825d6e58ef173ef58416ca193de61b9",
+  "prompt_sha256": "238491a90e1457ffa7414e1999db7172ff19f97ec4edf26ffed4bece8e0e17c3",
   "model": "<model used>",
   "done_when": [
     {"criterion": "Every deliverable and acceptance criterion in the claimed issue is implemented and verified.", "met": true, "evidence": "<how you know>"},

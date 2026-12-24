@@ -10,7 +10,7 @@ name: Agent PR Check
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, edited]
+    types: [opened, synchronize, reopened, edited, ready_for_review]
 
 permissions:
   contents: read
@@ -20,7 +20,9 @@ jobs:
   check:
     # Agent branches use guardrails.branch_root (default "af/"). With branch_root: ""
     # remove this filter: check-pr then skips any PR without a result block by itself.
-    if: startsWith(github.head_ref, 'af/')
+    # Draft PRs are skipped: an agent opens a draft, waits for CI, then marks it
+    # ready, which fires ready_for_review and runs this check on the final result block.
+    if: startsWith(github.head_ref, 'af/') && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
