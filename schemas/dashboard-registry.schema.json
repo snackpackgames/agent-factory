@@ -1,0 +1,250 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/dashboard-registry.schema.json",
+  "title": "Dashboard Registry (dashboard.yaml)",
+  "$ref": "#/$defs/DashboardRegistry",
+  "$defs": {
+    "DashboardRegistry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "repos"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "actions_allowance_minutes": {
+          "type": "integer"
+        },
+        "thresholds": {
+          "$ref": "#/$defs/Thresholds"
+        },
+        "repos": {
+          "type": "array",
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/RegistryRepo"
+          }
+        },
+        "access": {
+          "$ref": "#/$defs/RegistryRBACSet"
+        }
+      }
+    },
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "observability/v1"
+      ]
+    },
+    "Thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stuck_issue_hours": {
+          "type": "integer"
+        },
+        "cron_delay_warn_minutes": {
+          "type": "integer"
+        },
+        "cron_delay_degraded_minutes": {
+          "type": "integer"
+        },
+        "untriaged_pr_hours": {
+          "type": "integer"
+        },
+        "quiet_missed_intervals": {
+          "type": "integer"
+        },
+        "quiet_undeclared_hours": {
+          "type": "integer"
+        }
+      }
+    },
+    "RegistryRepo": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repo",
+        "role"
+      ],
+      "properties": {
+        "repo": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$"
+        },
+        "role": {
+          "$ref": "#/$defs/RepoRole"
+        },
+        "thresholds": {
+          "$ref": "#/$defs/Thresholds"
+        },
+        "gemini_key_ref": {
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]*$"
+        },
+        "workflows": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RegistryWorkflow"
+          }
+        },
+        "routines": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RegistryRoutine"
+          }
+        },
+        "agent_branch_patterns": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "commit_author_match": {
+          "type": "boolean"
+        },
+        "safe_actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RegistrySafeGrant"
+          }
+        }
+      }
+    },
+    "RepoRole": {
+      "type": "string",
+      "enum": [
+        "active",
+        "auxiliary"
+      ]
+    },
+    "RegistryWorkflow": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "workflow",
+        "automation",
+        "provider_type"
+      ],
+      "properties": {
+        "workflow": {
+          "type": "string"
+        },
+        "automation": {
+          "type": "string"
+        },
+        "provider_type": {
+          "$ref": "#/$defs/ProviderType"
+        },
+        "agent_step_name": {
+          "type": "string"
+        },
+        "agent_job_name": {
+          "type": "string"
+        }
+      }
+    },
+    "ProviderType": {
+      "type": "string",
+      "enum": [
+        "claude-code-action",
+        "claude-code-schedule",
+        "gemini-interactions",
+        "gemini-triggers"
+      ]
+    },
+    "RegistryRoutine": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "automation"
+      ],
+      "properties": {
+        "automation": {
+          "type": "string"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "expected_interval_seconds": {
+          "type": "integer"
+        }
+      }
+    },
+    "RegistrySafeGrant": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ActionType"
+        },
+        "workflow": {
+          "type": "string"
+        },
+        "inputs": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "optional_inputs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "ActionType": {
+      "type": "string",
+      "enum": [
+        "unassign_stuck_issue",
+        "dispatch_workflow",
+        "rerun_failed_jobs",
+        "cancel_run",
+        "enable_workflow",
+        "fire_gemini_run",
+        "cancel_gemini_run"
+      ]
+    },
+    "RegistryRBACSet": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "viewers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RegistryPrincipal"
+          }
+        },
+        "operators": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RegistryPrincipal"
+          }
+        }
+      }
+    },
+    "RegistryPrincipal": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "github_login"
+      ],
+      "properties": {
+        "github_login": {
+          "type": "string"
+        },
+        "email": {
+          "type": "string"
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,338 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/factory-status.schema.json",
+  "title": "agent-factory status --json (observability/v1)",
+  "$ref": "#/$defs/FactoryStatus",
+  "$defs": {
+    "FactoryStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "factory",
+        "generated_at",
+        "offline"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "factory": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "generated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "offline": {
+          "type": "boolean"
+        },
+        "providers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ProviderStatus"
+          }
+        },
+        "automations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/FactoryAutomation"
+          }
+        }
+      }
+    },
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "observability/v1"
+      ]
+    },
+    "ProviderStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "type",
+        "sync_state"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "type": {
+          "$ref": "#/$defs/ProviderType"
+        },
+        "sync_state": {
+          "$ref": "#/$defs/ProviderSyncState"
+        },
+        "error_summary": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    },
+    "ProviderType": {
+      "type": "string",
+      "enum": [
+        "claude-code-action",
+        "claude-code-schedule",
+        "gemini-interactions",
+        "gemini-triggers"
+      ]
+    },
+    "ProviderSyncState": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "error",
+        "offline"
+      ]
+    },
+    "FactoryAutomation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "provider",
+        "provider_type",
+        "display_name",
+        "enabled",
+        "schedule",
+        "prompt_sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "provider_type": {
+          "$ref": "#/$defs/ProviderType"
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "time_zone": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        },
+        "prompt_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "rendered": {
+          "$ref": "#/$defs/RenderedStatus"
+        },
+        "trigger": {
+          "$ref": "#/$defs/TriggerStatus"
+        },
+        "executions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ExecutionStatus"
+          }
+        }
+      }
+    },
+    "RenderedStatus": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "stale",
+        "missing",
+        "not_applicable"
+      ]
+    },
+    "TriggerStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "status"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "status": {
+          "type": "string"
+        },
+        "next_run_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "consecutive_failure_count": {
+          "type": "integer"
+        },
+        "max_consecutive_failures": {
+          "type": "integer"
+        }
+      }
+    },
+    "ExecutionStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "outcome"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/RunOutcome"
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "interaction_id": {
+          "type": "string"
+        },
+        "usage": {
+          "$ref": "#/$defs/UsageTelemetry"
+        },
+        "error_summary": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    },
+    "RunOutcome": {
+      "type": "string",
+      "enum": [
+        "running",
+        "succeeded",
+        "idle_skipped",
+        "incomplete",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "UsageTelemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input_tokens",
+        "cached_tokens",
+        "output_tokens",
+        "thought_tokens",
+        "total_tokens"
+      ],
+      "properties": {
+        "input_tokens": {
+          "type": "integer"
+        },
+        "cached_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        },
+        "thought_tokens": {
+          "type": "integer"
+        },
+        "total_tokens": {
+          "type": "integer"
+        },
+        "per_model": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelUsage"
+          }
+        },
+        "cost_usd": {
+          "$ref": "#/$defs/CostUSD"
+        }
+      }
+    },
+    "ModelUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "input_tokens",
+        "cached_tokens",
+        "output_tokens",
+        "thought_tokens",
+        "total_tokens"
+      ],
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "input_tokens": {
+          "type": "integer"
+        },
+        "cached_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        },
+        "thought_tokens": {
+          "type": "integer"
+        },
+        "total_tokens": {
+          "type": "integer"
+        },
+        "cost_usd": {
+          "$ref": "#/$defs/CostUSD"
+        }
+      }
+    },
+    "CostUSD": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "basis",
+        "billing_mode"
+      ],
+      "properties": {
+        "amount": {
+          "type": "number"
+        },
+        "basis": {
+          "$ref": "#/$defs/CostBasis"
+        },
+        "billing_mode": {
+          "$ref": "#/$defs/BillingMode"
+        }
+      }
+    },
+    "CostBasis": {
+      "type": "string",
+      "enum": [
+        "price_table_estimate",
+        "sdk_estimate",
+        "subscription_na",
+        "unobserved"
+      ]
+    },
+    "BillingMode": {
+      "type": "string",
+      "enum": [
+        "api_payg",
+        "subscription",
+        "unknown"
+      ]
+    }
+  }
+}
