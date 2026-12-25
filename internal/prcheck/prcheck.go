@@ -88,6 +88,9 @@ type Input struct {
 	Branch       string
 	Body         string
 	ChangedFiles []string
+	// Automation, when set, is the caller's word for which automation opened the PR. The
+	// result block is then ignored, so only what check-pr measures itself decides the verdict.
+	Automation string
 }
 
 // Report is the full evaluation of one PR.
@@ -157,6 +160,16 @@ func Evaluate(in Input) Report {
 	lf := in.Loaded
 	var rep Report
 
+	if in.Automation != "" {
+		rep.IsAgentPR = true
+		rep.Automation = findAutomation(lf, in.Automation)
+		if rep.Automation == nil {
+			rep.add(Fail, "provenance", fmt.Sprintf("automation %q is not declared in the base config", in.Automation))
+		}
+		checkFrozen(&rep, lf.FrozenPaths, in.ChangedFiles)
+		return rep
+	}
+
 	res, hasBlock, blockErr := ParseResultBlock(in.Body)
 	// With branch_root disabled, only the result block marks a PR as agent-authored.
 	onAgentBranch := lf.BranchRoot != "" && strings.HasPrefix(in.Branch, lf.BranchRoot)
@@ -185,12 +198,7 @@ func Evaluate(in Input) Report {
 	if fromBranch != "" && fromBlock != "" && fromBranch != fromBlock {
 		rep.add(Fail, "provenance", fmt.Sprintf("branch says automation %q but result block says %q", fromBranch, fromBlock))
 	}
-	for i := range lf.Automations {
-		if lf.Automations[i].Name == name {
-			rep.Automation = &lf.Automations[i]
-			break
-		}
-	}
+	rep.Automation = findAutomation(lf, name)
 	if rep.Automation == nil {
 		rep.add(Fail, "provenance", fmt.Sprintf("could not match this PR to a declared automation (branch %q)", in.Branch))
 	} else if p := rep.Automation.BranchPrefix; p != "" && !strings.HasPrefix(in.Branch, p) {
@@ -211,6 +219,15 @@ func Evaluate(in Input) Report {
 		checkResult(&rep, a, res)
 	}
 	return rep
+}
+
+func findAutomation(lf *config.LoadedFactory, name string) *config.ResolvedAutomation {
+	for i := range lf.Automations {
+		if lf.Automations[i].Name == name {
+			return &lf.Automations[i]
+		}
+	}
+	return nil
 }
 
 func checkFrozen(rep *Report, patterns, files []string) {

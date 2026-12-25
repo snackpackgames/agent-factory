@@ -18,7 +18,7 @@ inputs:
     required: false
     default: ""
   automation:
-    description: "Automation name (for run/exec/render), environment name (for env-warm), or Interaction ID (for inspect)"
+    description: "Automation name (for run/exec/render, or for check-pr to check the PR as that automation's and ignore any result block), environment name (for env-warm), or Interaction ID (for inspect)"
     required: false
     default: ""
   environment:
@@ -265,6 +265,9 @@ runs:
             CHECK_ARGS=(check-pr --dir "${INPUT_DIR}" --base "${BASE}" --head HEAD --branch "${GITHUB_HEAD_REF}" --body-file "${BODY_FILE}" --markdown --json-out "${CHECK_JSON_FILE}")
             if [ "${INPUT_VERIFY}" = "false" ]; then
               CHECK_ARGS+=(--no-verify)
+            fi
+            if [ -n "${INPUT_AUTOMATION}" ]; then
+              CHECK_ARGS+=(--automation "${INPUT_AUTOMATION}")
             fi
             CHECK_MD="$("$BIN" "${CHECK_ARGS[@]}")" || RC=$?
             echo "$CHECK_MD"

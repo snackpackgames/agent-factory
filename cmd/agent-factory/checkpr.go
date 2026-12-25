@@ -29,6 +29,7 @@ func runCheckPR(args []string) error {
 	head := fs.String("head", "HEAD", "Head git ref or SHA of the PR")
 	branch := fs.String("branch", "", "PR head branch name [required]")
 	bodyFile := fs.String("body-file", "", "File containing the PR description ('-' for stdin)")
+	automation := fs.String("automation", "", "Check the PR as this automation's and ignore any result block, so nothing the agent reports affects the verdict")
 	markdown := fs.Bool("markdown", false, "Format output as GitHub-flavored Markdown")
 	jsonOut := fs.String("json-out", "", "Also write the report as JSON to this file")
 	noVerify := fs.Bool("no-verify", false, "Skip re-running verify and hidden_verify commands")
@@ -96,7 +97,7 @@ func runCheckPR(args []string) error {
 		}
 	}
 
-	rep := prcheck.Evaluate(prcheck.Input{Loaded: loaded, Branch: *branch, Body: body, ChangedFiles: changed})
+	rep := prcheck.Evaluate(prcheck.Input{Loaded: loaded, Branch: *branch, Body: body, ChangedFiles: changed, Automation: *automation})
 	if *noVerify {
 		prcheck.MarkEvidenceUnchecked(&rep)
 	} else {

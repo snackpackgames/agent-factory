@@ -313,6 +313,16 @@ agent-factory check-pr --base origin/main --branch af/backlog-fixit/issue-7 --bo
 - has a `verify` or `hidden_verify` command that exits non-zero, including ones the agent self-reported as failing;
 - has declared evidence that is missing, invalid, or contradicts an assertion.
 
+#### Checking without the agent's word
+
+The criteria and artifacts in the result block are the agent's own claims. To decide only from what `check-pr` measures, name the automation yourself:
+
+```bash
+agent-factory check-pr --automation backlog-fixit --base origin/main --branch fix/7-crash
+```
+
+`check-pr` then treats the PR as that automation's, ignores any result block, and grades only frozen paths, `verify`, `hidden_verify`, and evidence. The agent doesn't need to write a block. In the Action, set the `automation` input. Your workflow decides which PRs to check, so its filter must catch every agent PR.
+
 | Verdict | Exit code | Meaning |
 | :--- | :--- | :--- |
 | `pass`, `skipped` | 0 | Every check passed, or it isn't an agent PR |
@@ -339,7 +349,7 @@ A prompt hash or model that differs from the base config is a warning (skipped w
 | `agent-factory render` | Renders compiled prompt + run contract (`--format prompt\|json\|bootstrap`, `--out`, `--all --out-dir`, `--check`, `--provider`, `--respect-enabled`) |
 | `agent-factory status` | Shows live Gemini Trigger status alongside configured Claude Code and `gemini-interactions` automations (`--provider`, `--out-dir`) |
 | `agent-factory doctor` | Verifies offline readiness for Claude Code providers (bindings, contracts, guardrails, rendered prompts via `--out-dir`) and runs live Gemini API probes (`--provider`) |
-| `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify` (`--base`, `--branch`, `--body-file`, `--markdown`, `--json-out`, `--no-verify`) |
+| `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify` (`--base`, `--branch`, `--body-file`, `--automation`, `--markdown`, `--json-out`, `--no-verify`) |
 
 ### Gemini API commands
 

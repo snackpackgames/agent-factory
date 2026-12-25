@@ -1519,6 +1519,9 @@ output:
 		{"fail", `{"jumps":2}`, "fail", 1, nil},
 		{"unproven", `{"score":2}`, "needs_review", 3, nil},
 		{"unchecked", `{"jumps":3,"jumps2":1}`, "needs_review", 3, []string{"--no-verify"}},
+		// The caller names the automation, so the PR body is not needed at all.
+		{"named-pass", `{"jumps":1,"n":1}`, "pass", 0, []string{"--automation", "slice", "--body-file", ""}},
+		{"named-fail", `{"jumps":2,"n":1}`, "fail", 1, []string{"--automation", "slice", "--body-file", ""}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
