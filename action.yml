@@ -18,7 +18,7 @@ inputs:
     required: false
     default: ""
   automation:
-    description: "Automation name (for run/exec/render), environment name (for env-warm), or Interaction ID (for inspect)"
+    description: "Automation name (for run/exec/render, or for check-pr to check the PR as that automation's and ignore any result block), environment name (for env-warm), or Interaction ID (for inspect)"
     required: false
     default: ""
   environment:
@@ -65,6 +65,10 @@ inputs:
     description: "For check-pr: re-run verify and hidden_verify commands (set 'false' to only run static checks)"
     required: false
     default: "true"
+  fail_on_needs_review:
+    description: "For check-pr: fail the step when the verdict is needs_review. Set 'false' only if a later step reads the check_verdict output and routes the PR to a human"
+    required: false
+    default: "true"
   comment_pr:
     description: "Post Markdown plan diff (command 'plan') or PR check report (command 'check-pr') on the current Pull Request"
     required: false
@@ -89,6 +93,12 @@ outputs:
   check_markdown:
     description: "Rendered Markdown PR check report (populated when command is 'check-pr')"
     value: ${{ steps.exec.outputs.check_markdown }}
+  check_verdict:
+    description: "check-pr verdict: pass | needs_review | fail | skipped"
+    value: ${{ steps.exec.outputs.check_verdict }}
+  check_json:
+    description: "Machine-readable check-pr report (agent-factory/check-pr/v1) for repair and triage steps"
+    value: ${{ steps.exec.outputs.check_json }}
   environment_id:
     description: "Active Gemini Managed Agents environment_id (populated when command is 'exec' or 'env-warm')"
     value: ${{ steps.exec.outputs.environment_id }}
@@ -150,6 +160,7 @@ runs:
         INPUT_OUT_DIR: ${{ inputs.out_dir }}
         INPUT_BASE_REF: ${{ inputs.base_ref }}
         INPUT_VERIFY: ${{ inputs.verify }}
+        INPUT_FAIL_ON_NEEDS_REVIEW: ${{ inputs.fail_on_needs_review }}
       run: |
         set -euo pipefail
         BIN="${RUNNER_TEMP}/agent-factory"
@@ -249,9 +260,14 @@ runs:
             fi
             BODY_FILE="${RUNNER_TEMP}/agent-factory-pr-body.md"
             jq -r '.pull_request.body // ""' "${GITHUB_EVENT_PATH}" > "${BODY_FILE}"
-            CHECK_ARGS=(check-pr --dir "${INPUT_DIR}" --base "${BASE}" --head HEAD --branch "${GITHUB_HEAD_REF}" --body-file "${BODY_FILE}" --markdown)
+            CHECK_JSON_FILE="${RUNNER_TEMP}/agent-factory-check-pr.json"
+            rm -f "${CHECK_JSON_FILE}"
+            CHECK_ARGS=(check-pr --dir "${INPUT_DIR}" --base "${BASE}" --head HEAD --branch "${GITHUB_HEAD_REF}" --body-file "${BODY_FILE}" --markdown --json-out "${CHECK_JSON_FILE}")
             if [ "${INPUT_VERIFY}" = "false" ]; then
               CHECK_ARGS+=(--no-verify)
+            fi
+            if [ -n "${INPUT_AUTOMATION}" ]; then
+              CHECK_ARGS+=(--automation "${INPUT_AUTOMATION}")
             fi
             CHECK_MD="$("$BIN" "${CHECK_ARGS[@]}")" || RC=$?
             echo "$CHECK_MD"
@@ -261,7 +277,17 @@ runs:
               echo "check_markdown<<${DELIM}"
               echo "$CHECK_MD"
               echo "${DELIM}"
+              if [ -s "${CHECK_JSON_FILE}" ]; then
+                echo "check_verdict=$(jq -r '.verdict' "${CHECK_JSON_FILE}")"
+                echo "check_json<<${DELIM}"
+                jq -c . "${CHECK_JSON_FILE}"
+                echo "${DELIM}"
+              fi
             } >> "$GITHUB_OUTPUT"
+            if [ "${RC}" -eq 3 ] && [ "${INPUT_FAIL_ON_NEEDS_REVIEW}" = "false" ]; then
+              echo "::warning::check-pr needs human review"
+              RC=0
+            fi
             if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
               echo "$CHECK_MD" >> "$GITHUB_STEP_SUMMARY"
             fi

@@ -303,3 +303,15 @@ func TestBranchRootDisabled(t *testing.T) {
 		t.Fatalf("unset branch_root = %q, want %q", lf.BranchRoot, DefaultBranchRoot)
 	}
 }
+
+func TestCompileGlobMatchesNewlinesInFileNames(t *testing.T) {
+	for _, pattern := range []string{"verify/**", "**/smoke\n.sh", "verify/*"} {
+		re, err := CompileGlob(pattern)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !re.MatchString("verify/smoke\n.sh") {
+			t.Errorf("%q does not match a file name containing a newline", pattern)
+		}
+	}
+}

@@ -148,6 +148,14 @@ _Avoid_: Triage (bare; conflicts with OFS issue-intake triage), code review
 Base-ref enforcement (`check-pr`) that an unattended agent pull request respects `frozen_paths`, its run contract, and verify commands, failing CI on violation.
 _Avoid_: Risk triage, linter
 
+**Evidence**:
+A typed report that the Validity Gate regenerates itself and checks against assertions from the base ref.
+_Avoid_: Artifact (agent-reported and only checked for presence), proof
+
+**Needs Review**:
+The Validity Gate verdict for a pull request where nothing failed but declared Evidence leaves a claim unproven.
+_Avoid_: Soft fail, warning, inconclusive
+
 **Scorer**:
 An OFS-Aligned rubric file (`scorer.md`) used to classify pull request risk in live PR Triage and offline replay evals.
 _Avoid_: Judge prompt (for the canonical artifact), metrics report

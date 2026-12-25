@@ -1,0 +1,26 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/factory.schema.json
+apiVersion: agent-factory/v1
+kind: Factory
+metadata:
+  name: game-repo
+  repo: owner/game-repo
+  default_branch: main
+
+templates:
+  game: ../templates
+
+providers:
+  claude-schedule:
+    type: claude-code-schedule
+
+defaults:
+  provider: claude-schedule
+  time_zone: UTC
+
+guardrails:
+  branch_root: af/
+  frozen_paths:
+    - .agent-factory/**
+    - .github/workflows/**
+    # The recorder and input plans decide what a playtest proves, so agents cannot edit them.
+    - verify/**

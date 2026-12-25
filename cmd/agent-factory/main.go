@@ -679,6 +679,8 @@ type execOptions struct {
 	cachedEnvID   string
 	writeEnvID    string
 	pollInterval  time.Duration
+	// interactionFile checkpoints the live interaction so a restarted run can rejoin it.
+	interactionFile string
 }
 
 func runExec(args []string) error {
@@ -689,6 +691,7 @@ func runExec(args []string) error {
 	envIDFlag := fs.String("environment-id", "", "Reuse an existing warm sandbox environment_id (falls back to AGENT_FACTORY_ENVIRONMENT_ID)")
 	freshEnv := fs.Bool("fresh-environment", false, "Ignore cached environment_id and provision a fresh sandbox")
 	writeEnvID := fs.String("write-environment-id", "", "Write the active environment_id to this file for reuse across runs")
+	interactionFile := fs.String("interaction-file", "", "Checkpoint the interaction ID in this file and resume it after an interrupted run instead of starting a new one")
 	maxCumOverride := fs.Int64("max-cumulative-tokens", 0, "Override hard client-side cumulative token cap (0 = use YAML config)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -734,11 +737,16 @@ func runExec(args []string) error {
 		return fmt.Errorf("--environment-id and --write-environment-id cannot be shared across multiple provider backends; pass --provider <name>")
 	}
 
+	if len(targets) > 1 && *interactionFile != "" {
+		return fmt.Errorf("--interaction-file tracks one interaction; pass --provider <name>")
+	}
+
 	opts := execOptions{
-		maxCumulative: maxCumulative,
-		cachedEnvID:   cachedEnvID,
-		writeEnvID:    *writeEnvID,
-		pollInterval:  *pollInterval,
+		interactionFile: *interactionFile,
+		maxCumulative:   maxCumulative,
+		cachedEnvID:     cachedEnvID,
+		writeEnvID:      *writeEnvID,
+		pollInterval:    *pollInterval,
 	}
 
 	ctx := context.Background()
@@ -792,9 +800,21 @@ func execBinding(
 	fmt.Printf("Starting %s (provider=%s, model=%s, max_tokens=%d, max_cumulative=%d, timeout=%ds)...\n",
 		chosen.DisplayName, binding.ProviderName, binding.Model, chosen.MaxTotalTokens, opts.maxCumulative, chosen.ExecutionTimeoutSeconds)
 
-	var inter gemini.InteractionResponse
+	checkpoint := interactionCheckpoint{
+		Automation: chosen.DisplayName, Provider: binding.ProviderName,
+		PromptSHA256: binding.PromptSHA256, StartedAt: started,
+	}
+	inter, startedAt, resumed, err := resumeInteraction(ctx, client, opts.interactionFile, checkpoint)
+	if err != nil {
+		return err
+	}
 	reused := false
-	if opts.cachedEnvID != "" {
+	if resumed {
+		started = startedAt
+		reused = true
+		fmt.Printf("Resuming interaction %s started at %s.\n", inter.ID, startedAt.Format(time.RFC3339))
+	}
+	if !resumed && opts.cachedEnvID != "" {
 		fmt.Printf("Attempting to reuse warm environment %s...\n", opts.cachedEnvID)
 		inter, err = client.CreateInteraction(ctx, newPayload(opts.cachedEnvID))
 		if err == nil {
@@ -825,6 +845,10 @@ func execBinding(
 		}
 	}
 
+	if !resumed {
+		checkpoint.InteractionID = inter.ID
+		writeInteractionCheckpoint(opts.interactionFile, checkpoint)
+	}
 	writeEnvIDFile(opts.writeEnvID, inter.EnvironmentID)
 	fmt.Printf("Interaction started: id=%s status=%s env=%s (reused=%v)\n", inter.ID, inter.Status, inter.EnvironmentID, reused)
 
@@ -835,7 +859,7 @@ func execBinding(
 	for isInteractionActive(inter.Status) {
 		if time.Now().After(deadline) {
 			fmt.Printf("Timeout reached (%ds); canceling interaction %s...\n", chosen.ExecutionTimeoutSeconds, inter.ID)
-			_ = client.CancelInteraction(ctx, inter.ID)
+			cancelInteraction(ctx, client, inter.ID, opts.interactionFile)
 			if raw, rerr := client.GetInteractionRaw(ctx, inter.ID); rerr == nil {
 				printInteractionSummary(raw, 10)
 			}
@@ -853,7 +877,7 @@ func execBinding(
 		if shouldCancelForTokenCap(inter, opts.maxCumulative) {
 			fmt.Printf("Cumulative token cap exceeded (%d > %d); canceling interaction %s...\n",
 				inter.Usage.TotalTokens, opts.maxCumulative, inter.ID)
-			_ = client.CancelInteraction(ctx, inter.ID)
+			cancelInteraction(ctx, client, inter.ID, opts.interactionFile)
 			if raw, rerr := client.GetInteractionRaw(ctx, inter.ID); rerr == nil {
 				printInteractionSummary(raw, 10)
 			}
@@ -873,6 +897,8 @@ func execBinding(
 			lastLog = time.Now()
 		}
 	}
+
+	clearInteractionCheckpoint(opts.interactionFile)
 
 	elapsed := time.Since(started).Round(time.Second)
 	fmt.Printf("\nFinished %s (provider=%s) in %s:\n", chosen.DisplayName, binding.ProviderName, elapsed)

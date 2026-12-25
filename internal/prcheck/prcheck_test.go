@@ -479,3 +479,26 @@ func TestRunVerifyTimeoutErrorAndFormattingEdges(t *testing.T) {
 		t.Errorf("expected FAILED text report:\n%s", txt)
 	}
 }
+
+func TestEvaluateNamedAutomationIgnoresResultBlock(t *testing.T) {
+	lf := loadFixture(t)
+	unmet := goodResult(lf)
+	unmet.DoneWhen[0].Met = false
+	for name, tc := range map[string]struct {
+		automation, branch, body, file string
+		want                           Level
+	}{
+		"no block":            {"fixit", "feature/12-fix", "", "src/a.go", Pass},
+		"unmet claim ignored": {"fixit", "feature/12-fix", body(t, unmet), "src/a.go", Pass},
+		"broken block":        {"fixit", "feature/12-fix", config.ResultBlockMarker + " nope", "src/a.go", Pass},
+		"frozen path":         {"fixit", "feature/12-fix", body(t, goodResult(lf)), ".agent-factory/factory.yaml", Fail},
+		"unknown automation":  {"missing", "af/fixit/x", body(t, goodResult(lf)), "src/a.go", Fail},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rep := Evaluate(Input{Loaded: lf, Automation: tc.automation, Branch: tc.branch, Body: tc.body, ChangedFiles: []string{tc.file}})
+			if !rep.IsAgentPR || rep.Verdict() != tc.want {
+				t.Fatalf("agent PR %v, verdict %s, want %s: %+v", rep.IsAgentPR, rep.Verdict(), tc.want, rep.Findings)
+			}
+		})
+	}
+}

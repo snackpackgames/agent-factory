@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: fixup
+  description: Repair one failing agent pull request from its check-pr JSON report
+
+enabled: true
+schedule: "41 6 * * *"
+
+# No objective/verify here: a run contract would tell the agent to open its own af/fixup/
+# branch, but fixup pushes to an existing pull request and is judged by that PR's contract.
+prompt:
+  template: game://prompts/fixup.md
+  vars:
+    MAX_ATTEMPTS: "2"
