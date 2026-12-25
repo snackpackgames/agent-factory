@@ -115,7 +115,7 @@ func validateObjective(o *ObjectiveConfig) error {
 	return nil
 }
 
-func validateOutput(o *OutputConfig) error {
+func validateOutput(o *OutputConfig, verify []VerifyStep) error {
 	if o == nil {
 		return nil
 	}
@@ -129,7 +129,7 @@ func validateOutput(o *OutputConfig) error {
 		}
 		seen[k] = true
 	}
-	return nil
+	return validateEvidence(o.Evidence, verify)
 }
 
 // RunsPerDay returns the worst-case number of runs a 5-field cron schedule fires on a
@@ -223,6 +223,8 @@ func RenderContract(factoryName string, a ResolvedAutomation, frozen []string) s
 			fmt.Fprintf(&b, "- `%s`: `%s`\n", s.Name, strings.TrimSpace(s.Run))
 		}
 	}
+
+	writeEvidenceContract(&b, a.Evidence)
 
 	b.WriteString("\n### Pull request requirements\n\n")
 	if a.BranchPrefix != "" {

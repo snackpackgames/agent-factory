@@ -16,6 +16,10 @@ import (
 	"github.com/snackpackgames/agent-factory/internal/prcheck"
 )
 
+// needsReviewExitCode is distinct from failure (1) and usage errors (2). It is non-zero
+// so a caller that only looks at the exit status cannot auto-merge unproven work.
+const needsReviewExitCode = 3
+
 // runCheckPR evaluates an agent PR against guardrails loaded from the PR's base ref,
 // so the PR under review cannot weaken the checks applied to it.
 func runCheckPR(args []string) error {
@@ -26,6 +30,7 @@ func runCheckPR(args []string) error {
 	branch := fs.String("branch", "", "PR head branch name [required]")
 	bodyFile := fs.String("body-file", "", "File containing the PR description ('-' for stdin)")
 	markdown := fs.Bool("markdown", false, "Format output as GitHub-flavored Markdown")
+	jsonOut := fs.String("json-out", "", "Also write the report as JSON to this file")
 	noVerify := fs.Bool("no-verify", false, "Skip re-running verify and hidden_verify commands")
 	verifyTimeout := fs.Duration("verify-timeout", 20*time.Minute, "Timeout per verify command")
 	tplDirs := kvFlags{}
@@ -92,17 +97,31 @@ func runCheckPR(args []string) error {
 	}
 
 	rep := prcheck.Evaluate(prcheck.Input{Loaded: loaded, Branch: *branch, Body: body, ChangedFiles: changed})
-	if !*noVerify {
+	if *noVerify {
+		prcheck.MarkEvidenceUnchecked(&rep)
+	} else {
 		prcheck.RunVerify(context.Background(), &rep, loaded.HiddenVerify, repoRoot, *verifyTimeout, prcheck.ShellRunner)
 	}
 
+	if *jsonOut != "" {
+		b, err := prcheck.FormatJSON(rep)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(*jsonOut, b, 0o644); err != nil {
+			return fmt.Errorf("write JSON report: %w", err)
+		}
+	}
 	if *markdown {
 		fmt.Print(prcheck.FormatMarkdown(rep))
 	} else {
 		fmt.Print(prcheck.FormatText(rep))
 	}
-	if rep.Failed() {
+	switch rep.Verdict() {
+	case prcheck.Fail:
 		return &exitCodeError{code: 1}
+	case prcheck.NeedsReview:
+		return &exitCodeError{code: needsReviewExitCode}
 	}
 	return nil
 }

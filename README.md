@@ -36,6 +36,7 @@ Declare your scheduled routines, named providers, prompt templates, run contract
 | [`examples/basic/`](examples/basic/.agent-factory/) | `gemini-triggers`, `gemini-interactions` | Gemini Triggers + Interactions fan-out, remote sandbox, egress credentials, run contract |
 | [`examples/hybrid/`](examples/hybrid/.agent-factory/) | All 4 provider types | Runs issue pickup & PR triage on Claude Code Cloud/Actions and sweeps/deep-fixit on Gemini API in one factory |
 | [`examples/advanced/`](examples/advanced/.agent-factory/) | Multi-account Gemini Triggers + Interactions | Reusable `templates:` + `vars:`, persistent warm sandbox (`persist`, `bootstrap`, `max_cumulative_tokens`), multi-account `api_key_env`/`base_url`, and `branch_root: ""` |
+| [`examples/game/`](examples/game/) | `claude-code-schedule` | Playtest evidence, bounded `fixup` from the `check-pr` JSON report, and task-based guide routing |
 | [`examples/workflows/`](examples/workflows/) | GitHub Actions | Drop-in workflows for Claude Code Action, `/schedule` prompt sync, Gemini GitOps, and `check-pr` |
 
 ---
@@ -55,6 +56,7 @@ JSON Schemas for editor autocomplete live in [`schemas/`](schemas/):
 - [`schemas/factory.schema.json`](schemas/factory.schema.json)
 - [`schemas/environment.schema.json`](schemas/environment.schema.json)
 - [`schemas/automation.schema.json`](schemas/automation.schema.json)
+- [`schemas/playtest-report.schema.json`](schemas/playtest-report.schema.json) (written by your playtest recorder)
 
 ---
 
@@ -232,7 +234,7 @@ verify:                      # must exit 0 before the agent opens a PR; re-run b
   - name: test
     run: go test ./...
 output:
-  artifacts: [issue_url]     # e.g. build_url, playtest_video for game builds
+  artifacts: [issue_url]     # reported by the agent; check-pr only checks they are present
 ```
 
 When an automation declares `objective`, `verify`, or `output`, `validate` and `render` append a **run contract** to its prompt containing:
@@ -261,7 +263,7 @@ In `agent-factory/v1`, a missing `objective` or `verify` is a **warning**. `vali
 guardrails:
   branch_root: af/
   frozen_paths: [.agent-factory/**, .github/workflows/**, verify/**]   # default: the first two
-  hidden_verify:                    # re-run on every agent PR, never shown to the agent
+  hidden_verify:                    # re-run on every agent PR, left out of the prompt
     - name: smoke
       run: ./verify/smoke.sh
   max_daily_tokens: 2000000         # validate fails if worst-case Gemini daily spend exceeds this
@@ -272,6 +274,30 @@ If the repo has its own branch conventions (e.g. `feature/` or `fix/`), set `bra
 `validate` and `plan` also report:
 - the **worst-case daily token spend** across enabled Gemini automations;
 - a warning when two enabled automations share a **persistent** sandbox environment.
+
+### Evidence that a change works
+
+`output.artifacts` are links the agent reports. `output.evidence` is checked: `check-pr` deletes the report, regenerates it by running your `verify` step, and tests it against assertions from the base branch.
+
+```yaml
+verify:
+  - name: playtest
+    run: ./verify/playtest.sh           # your recorder; keep it under frozen_paths
+output:
+  evidence:
+    - name: core-loop
+      type: playtest_report             # schemas/playtest-report.schema.json
+      verify: playtest                  # the step above that writes the report
+      path: .playtest/core-loop.json    # deleted before each check; add it to .gitignore
+      assertions:
+        - { op: equals, path: player.jumps, value: 1 }
+        - { op: delta, path: player.x, comparison: gt, value: 1 }
+        - { op: event_occurred, event: level_complete }
+```
+
+An assertion that is false **fails** the PR. One the report has no data for makes the verdict `needs_review`, because the claim is unproven rather than wrong. See [`examples/game/`](examples/game/).
+
+> The report comes from the PR's own game code, which could misreport its state. Evidence catches broken or unfinished work; it does not replace review of code you don't trust.
 
 ### `agent-factory check-pr`
 
@@ -284,11 +310,22 @@ agent-factory check-pr --base origin/main --branch af/backlog-fixit/issue-7 --bo
 - has a missing or invalid result block, when the automation declares a contract;
 - has a `done_when` criterion that is unreported or not met;
 - is missing a required artifact;
-- has a `verify` or `hidden_verify` command that exits non-zero, including ones the agent self-reported as failing.
+- has a `verify` or `hidden_verify` command that exits non-zero, including ones the agent self-reported as failing;
+- has declared evidence that is missing, invalid, or contradicts an assertion.
+
+| Verdict | Exit code | Meaning |
+| :--- | :--- | :--- |
+| `pass`, `skipped` | 0 | Every check passed, or it isn't an agent PR |
+| `fail` | 1 | At least one check failed |
+| `needs_review` | 3 | Nothing failed, but declared evidence is unproven (always the case with `--no-verify`) |
+
+`--json-out <file>` also writes the findings as JSON for repair and triage steps. The Action exposes them as the `check_verdict` and `check_json` outputs. It fails on `needs_review` unless you set `fail_on_needs_review: "false"`; do that only if a later step reads `check_verdict` and routes the PR to a human.
 
 A prompt hash or model that differs from the base config is a warning (skipped when `model` is unpinned, as in `claude-code-schedule`). PRs that aren't on an agent branch and have no result block are skipped.
 
 > `hidden_verify` commands run from the PR's checkout. Keep any scripts they call under `frozen_paths`, as `verify/**` is above, or the PR could edit the script.
+>
+> "Hidden" means the commands and their output stay out of prompts and PR comments. They are still in `factory.yaml`, so an agent that reads the repo can find them. Don't rely on them being secret.
 
 ---
 
@@ -302,7 +339,7 @@ A prompt hash or model that differs from the base config is a warning (skipped w
 | `agent-factory render` | Renders compiled prompt + run contract (`--format prompt\|json\|bootstrap`, `--out`, `--all --out-dir`, `--check`, `--provider`, `--respect-enabled`) |
 | `agent-factory status` | Shows live Gemini Trigger status alongside configured Claude Code and `gemini-interactions` automations (`--provider`, `--out-dir`) |
 | `agent-factory doctor` | Verifies offline readiness for Claude Code providers (bindings, contracts, guardrails, rendered prompts via `--out-dir`) and runs live Gemini API probes (`--provider`) |
-| `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify` (`--base`, `--branch`, `--body-file`, `--markdown`, `--no-verify`) |
+| `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify` (`--base`, `--branch`, `--body-file`, `--markdown`, `--json-out`, `--no-verify`) |
 
 ### Gemini API commands
 
@@ -311,7 +348,7 @@ A prompt hash or model that differs from the base config is a warning (skipped w
 | `agent-factory plan` | Diffs `gemini-triggers` bindings against live Gemini Triggers and verifies declared credentials (`--markdown`, `--detailed-exitcode`, `--prune`, `--provider`) |
 | `agent-factory apply` | Reconciles live Gemini Triggers (`POST` / `PATCH` / replace, `--prune`, `--provider`) |
 | `agent-factory run <name>` | Fires a live Gemini Trigger immediately (`--provider`) |
-| `agent-factory exec <name>` | Executes an automation directly via Gemini Interactions API (`--provider`, `--respect-enabled`, `--environment-id`, `--fresh-environment`) |
+| `agent-factory exec <name>` | Executes an automation directly via Gemini Interactions API (`--provider`, `--respect-enabled`, `--environment-id`, `--fresh-environment`, `--interaction-file` to rejoin an interrupted run instead of paying for a new one) |
 | `agent-factory env warm <env>` | Pre-warms a persistent Gemini sandbox environment (`--provider`, `--write-environment-id`) |
 | `agent-factory inspect <id>` | Inspects a Gemini Interaction by ID (`--dir`, `--provider`, `--tail`) |
 | `agent-factory delete-triggers` | Deletes live Gemini Triggers owned by this factory (`--provider`) |

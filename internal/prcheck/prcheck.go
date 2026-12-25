@@ -22,14 +22,22 @@ const (
 	Pass Level = "pass"
 	Warn Level = "warn"
 	Fail Level = "fail"
+	// NeedsReview marks a claim the available evidence neither proves nor disproves.
+	NeedsReview Level = "needs_review"
 )
+
+// Skipped is the verdict for pull requests that are not agent-authored.
+const Skipped Level = "skipped"
+
+// ReportSchema identifies the machine-readable check-pr report.
+const ReportSchema = "agent-factory/check-pr/v1"
 
 // Finding is one check outcome.
 type Finding struct {
-	Level   Level
-	Check   string
-	Message string
-	Detail  string // optional preformatted detail (e.g. command output tail)
+	Level   Level  `json:"level"`
+	Check   string `json:"check"`
+	Message string `json:"message"`
+	Detail  string `json:"detail,omitempty"` // optional preformatted detail (e.g. command output tail)
 }
 
 // Criterion is one done_when entry reported by the agent.
@@ -97,6 +105,47 @@ func (r Report) Failed() bool {
 		}
 	}
 	return false
+}
+
+// Verdict summarizes the report: any failure wins, then anything unproven.
+func (r Report) Verdict() Level {
+	if !r.IsAgentPR {
+		return Skipped
+	}
+	verdict := Pass
+	for _, f := range r.Findings {
+		switch f.Level {
+		case Fail:
+			return Fail
+		case NeedsReview:
+			verdict = NeedsReview
+		}
+	}
+	return verdict
+}
+
+// FormatJSON renders the report for repair routines and PR triage. Like the other
+// formats, it names hidden checks but never includes their commands or output.
+func FormatJSON(rep Report) ([]byte, error) {
+	out := struct {
+		Schema       string    `json:"schema"`
+		Verdict      Level     `json:"verdict"`
+		Automation   string    `json:"automation,omitempty"`
+		PromptSHA256 string    `json:"prompt_sha256,omitempty"`
+		Findings     []Finding `json:"findings"`
+	}{Schema: ReportSchema, Verdict: rep.Verdict(), Findings: rep.Findings}
+	if out.Findings == nil {
+		out.Findings = []Finding{}
+	}
+	if rep.Automation != nil {
+		out.Automation = rep.Automation.DisplayName
+		out.PromptSHA256 = rep.Automation.SourcePromptSHA256
+	}
+	b, err := json.MarshalIndent(out, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(b, '\n'), nil
 }
 
 func (r *Report) add(l Level, check, msg string) {
@@ -291,6 +340,19 @@ func RunVerify(ctx context.Context, rep *Report, hidden []config.VerifyStep, dir
 		steps = append(steps, step{s, true})
 	}
 	for _, s := range steps {
+		var evidence []config.EvidenceConfig
+		if !s.hidden && rep.Automation != nil {
+			for _, e := range rep.Automation.Evidence {
+				if e.Verify != s.Name {
+					continue
+				}
+				if err := clearEvidence(dir, e); err != nil {
+					rep.add(Fail, "evidence: "+e.Name, fmt.Sprintf("could not clear %s before regenerating it", e.Path))
+					continue
+				}
+				evidence = append(evidence, e)
+			}
+		}
 		check := "verify: " + s.Name
 		if s.hidden {
 			check = "hidden check: " + s.Name
@@ -312,6 +374,20 @@ func RunVerify(ctx context.Context, rep *Report, hidden []config.VerifyStep, dir
 			f.Detail = tail(out, 40)
 		}
 		rep.Findings = append(rep.Findings, f)
+		// Grade now, before a later step can overwrite the report.
+		for _, e := range evidence {
+			checkEvidence(rep, dir, e)
+		}
+	}
+}
+
+// MarkEvidenceUnchecked records declared evidence as unproven when verify is skipped.
+func MarkEvidenceUnchecked(rep *Report) {
+	if rep.Automation == nil {
+		return
+	}
+	for _, e := range rep.Automation.Evidence {
+		rep.add(NeedsReview, "evidence: "+e.Name, "not checked: verify commands were skipped")
 	}
 }
 
@@ -327,12 +403,15 @@ func FormatMarkdown(rep Report) string {
 		fmt.Fprintf(&b, "Automation: `%s` · model `%s` · prompt `sha256:%s`\n\n", rep.Automation.DisplayName, rep.Automation.Model, short(rep.Automation.SourcePromptSHA256))
 	}
 	verdict := "✅ All checks passed."
-	if rep.Failed() {
+	switch rep.Verdict() {
+	case Fail:
 		verdict = "❌ Failed. Do not merge until the failures below are resolved."
+	case NeedsReview:
+		verdict = "🔎 Needs human review. Nothing failed, but the evidence does not prove every claim."
 	}
 	b.WriteString(verdict + "\n\n| Result | Check | Details |\n| :--- | :--- | :--- |\n")
 	for _, f := range rep.Findings {
-		icon := map[Level]string{Pass: "✅ pass", Warn: "⚠️ warn", Fail: "❌ fail"}[f.Level]
+		icon := map[Level]string{Pass: "✅ pass", Warn: "⚠️ warn", Fail: "❌ fail", NeedsReview: "🔎 needs review"}[f.Level]
 		fmt.Fprintf(&b, "| %s | %s | %s |\n", icon, f.Check, strings.ReplaceAll(f.Message, "|", `\|`))
 	}
 	for _, f := range rep.Findings {
@@ -360,9 +439,12 @@ func FormatText(rep Report) string {
 			}
 		}
 	}
-	if rep.Failed() {
+	switch rep.Verdict() {
+	case Fail:
 		b.WriteString("\nResult: FAILED\n")
-	} else {
+	case NeedsReview:
+		b.WriteString("\nResult: NEEDS REVIEW\n")
+	default:
 		b.WriteString("\nResult: passed\n")
 	}
 	return b.String()

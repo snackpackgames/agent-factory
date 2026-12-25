@@ -94,6 +94,37 @@
           "uniqueItems": true,
           "items": { "type": "string", "pattern": "^[a-z][a-z0-9_]*$" },
           "description": "Keys that must be present and non-empty in the PR result block's artifacts object (e.g. build_url, playtest_video)."
+        },
+        "evidence": {
+          "type": "array",
+          "description": "Typed reports that check-pr regenerates by running a verify step and checks against these assertions.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["name", "type", "verify", "path", "assertions"],
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+              "type": { "type": "string", "enum": ["playtest_report"], "description": "playtest_report: see schemas/playtest-report.schema.json." },
+              "verify": { "type": "string", "description": "Name of the verify step in this automation that writes the report." },
+              "path": { "type": "string", "minLength": 1, "description": "Repo-relative report path. check-pr deletes this file before running the verify step." },
+              "assertions": {
+                "type": "array",
+                "minItems": 1,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["op"],
+                  "properties": {
+                    "op": { "type": "string", "enum": ["equals", "compare", "delta", "event_occurred"] },
+                    "path": { "type": "string", "description": "Dot-separated field in the observed state." },
+                    "comparison": { "type": "string", "enum": ["eq", "lt", "lte", "gt", "gte"] },
+                    "value": { "description": "Expected value; must be a number for compare and delta." },
+                    "event": { "type": "string", "description": "Event name for event_occurred." }
+                  }
+                }
+              }
+            }
+          }
         }
       }
     }

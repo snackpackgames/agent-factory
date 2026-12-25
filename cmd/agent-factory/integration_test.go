@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/snackpackgames/agent-factory/internal/config"
 	"github.com/snackpackgames/agent-factory/internal/gemini"
@@ -1420,4 +1421,243 @@ prompt: {inline: Fix it.}
 			}
 		})
 	}
+}
+
+func TestIntegrationExamplesGame(t *testing.T) {
+	dir := filepath.Join("..", "..", "examples", "game", ".agent-factory")
+	loaded, err := config.Load(dir, config.LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prompts := map[string]string{}
+	for _, a := range loaded.Automations {
+		prompts[a.Name] = a.RenderedPrompt
+	}
+	for name, wants := range map[string][]string{
+		"build-slice": {"Make it play first", "### Evidence", "`playtest` writes `.playtest/core-loop.json`"},
+		"fixup":       {"already has 2 comments", "--json-out"},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(prompts[name], want) {
+				t.Errorf("%s prompt missing %q", name, want)
+			}
+		}
+	}
+}
+
+func TestIntegrationCheckPREvidence(t *testing.T) {
+	if _, err := exec.LookPath("sh"); err != nil {
+		t.Skip("sh not available in PATH")
+	}
+	repo := t.TempDir()
+	t.Cleanup(func() {
+		_ = filepath.Walk(repo, func(path string, _ os.FileInfo, err error) error {
+			if err == nil {
+				_ = os.Chmod(path, 0o777)
+			}
+			return nil
+		})
+	})
+	t.Chdir(repo)
+	git := func(args ...string) {
+		t.Helper()
+		if _, err := gitOutput(repo, args...); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(path, content string) {
+		t.Helper()
+		full := filepath.Join(repo, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	report := func(state string) string {
+		return `{"schema":"agent-factory/playtest-report/v1","status":"completed","final_state":` + state + `}`
+	}
+	write(".agent-factory/factory.yaml", `apiVersion: agent-factory/v1
+kind: Factory
+metadata: {name: demo, repo: owner/demo, default_branch: main}
+providers: {claude: {type: claude-code-schedule}}
+defaults: {provider: claude, time_zone: UTC}
+`)
+	write(".agent-factory/automations/slice.yaml", `apiVersion: agent-factory/v1
+kind: Automation
+metadata: {name: slice}
+schedule: "0 1 * * *"
+prompt: {inline: Build it.}
+verify:
+  - {name: playtest, run: cp game-state.json report.json}
+output:
+  evidence:
+    - name: core-loop
+      type: playtest_report
+      verify: playtest
+      path: report.json
+      assertions: [{op: equals, path: jumps, value: 1}]
+`)
+	write("game-state.json", report(`{"jumps":0}`))
+	git("init", "-q", "-b", "main")
+	git("config", "user.email", "test@example.com")
+	git("config", "user.name", "Test")
+	git("add", "-A")
+	git("commit", "-q", "-m", "base")
+	body := filepath.Join(t.TempDir(), "body.md")
+	if err := os.WriteFile(body, []byte("<!-- agent-factory:result\n{\"automation\":\"demo/slice\"}\n-->"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		name, state, verdict string
+		code                 int
+		extra                []string
+	}{
+		{"pass", `{"jumps":1}`, "pass", 0, nil},
+		{"fail", `{"jumps":2}`, "fail", 1, nil},
+		{"unproven", `{"score":2}`, "needs_review", 3, nil},
+		{"unchecked", `{"jumps":3,"jumps2":1}`, "needs_review", 3, []string{"--no-verify"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			branch := "af/slice/" + tt.name
+			git("checkout", "-q", "-f", "-b", branch, "main")
+			write("game-state.json", report(tt.state))
+			// A forged report committed by the agent must never decide the outcome.
+			write("report.json", report(`{"jumps":1}`))
+			git("add", "-A")
+			git("commit", "-q", "-m", tt.name)
+
+			out := filepath.Join(t.TempDir(), "check.json")
+			args := append([]string{"--base", "main", "--branch", branch, "--body-file", body, "--json-out", out}, tt.extra...)
+			text, err := captureStdout(t, func() error { return runCheckPR(args) })
+			code := 0
+			var exitErr *exitCodeError
+			if errors.As(err, &exitErr) {
+				code = exitErr.code
+			} else if err != nil {
+				t.Fatal(err)
+			}
+			raw, err := os.ReadFile(out)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var got struct{ Verdict string }
+			if err := json.Unmarshal(raw, &got); err != nil {
+				t.Fatal(err)
+			}
+			if code != tt.code || got.Verdict != tt.verdict {
+				t.Fatalf("got exit %d verdict %q, want %d %q\n%s", code, got.Verdict, tt.code, tt.verdict, text)
+			}
+		})
+	}
+}
+
+func TestIntegrationExecResumesInteraction(t *testing.T) {
+	mock := newMockGeminiServer("key")
+	srv := httptest.NewServer(mock)
+	defer srv.Close()
+	t.Setenv("GEMINI_API_KEY", "key")
+
+	dir := t.TempDir()
+	for path, content := range map[string]string{
+		"factory.yaml": `apiVersion: agent-factory/v1
+kind: Factory
+metadata: {name: demo, repo: owner/demo, default_branch: main}
+providers: {g: {type: gemini-interactions, agent: a, model: m, base_url: "` + srv.URL + `/v1beta"}}
+defaults: {provider: g, time_zone: UTC, max_total_tokens: 1000, execution_timeout_seconds: 60, max_consecutive_failures: 3, environment: e}
+`,
+		"environments/e.yaml": `apiVersion: agent-factory/v1
+kind: Environment
+metadata: {name: e}
+sandbox: {type: remote}
+`,
+		"automations/x.yaml": `apiVersion: agent-factory/v1
+kind: Automation
+metadata: {name: x}
+schedule: "0 1 * * *"
+prompt: {inline: Go.}
+`,
+	} {
+		full := filepath.Join(dir, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	loaded, err := config.Load(dir, config.LoadOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	binding := loaded.Automations[0].Providers[0]
+	file := filepath.Join(dir, "state", "interaction.json")
+	valid := interactionCheckpoint{
+		InteractionID: "int-live", Automation: loaded.Automations[0].DisplayName, Provider: "g",
+		PromptSHA256: binding.PromptSHA256, StartedAt: time.Now(),
+	}
+	run := func() (string, error) {
+		return captureStdout(t, func() error {
+			return runExec([]string{"--dir", dir, "--poll-interval", "1ms", "--interaction-file", file, "x"})
+		})
+	}
+	live := func() {
+		mock.interactions["int-live"] = &mockInteraction{resp: gemini.InteractionResponse{ID: "int-live", Status: "in_progress"}}
+	}
+
+	tests := []struct {
+		name    string
+		setup   func()
+		created int
+		wantErr string
+	}{
+		{"no checkpoint starts fresh", func() {}, 1, ""},
+		{"matching checkpoint resumes", func() { live(); writeInteractionCheckpoint(file, valid) }, 0, ""},
+		{"changed prompt starts fresh", func() {
+			live()
+			cp := valid
+			cp.PromptSHA256 = "old"
+			writeInteractionCheckpoint(file, cp)
+		}, 1, ""},
+		{"vanished interaction starts fresh", func() {
+			cp := valid
+			cp.InteractionID = "int-gone"
+			writeInteractionCheckpoint(file, cp)
+		}, 1, ""},
+		{"expired run is canceled, not repeated", func() {
+			live()
+			cp := valid
+			cp.StartedAt = time.Now().Add(-time.Hour)
+			writeInteractionCheckpoint(file, cp)
+		}, 0, "timed out"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tt.setup()
+			before := len(mock.createdPayloads)
+			out, err := run()
+			if (err == nil) != (tt.wantErr == "") || (err != nil && !strings.Contains(err.Error(), tt.wantErr)) {
+				t.Fatalf("err = %v, want %q\n%s", err, tt.wantErr, out)
+			}
+			if got := len(mock.createdPayloads) - before; got != tt.created {
+				t.Errorf("created %d interaction(s), want %d\n%s", got, tt.created, out)
+			}
+			if _, err := os.Stat(file); !os.IsNotExist(err) {
+				t.Errorf("checkpoint remains after the interaction ended: %v", err)
+			}
+		})
+	}
+
+	t.Run("corrupt checkpoint does not start a paid run", func(t *testing.T) {
+		if err := os.WriteFile(file, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		before := len(mock.createdPayloads)
+		if _, err := run(); err == nil || len(mock.createdPayloads) != before {
+			t.Fatalf("err = %v, created %d", err, len(mock.createdPayloads)-before)
+		}
+	})
 }
