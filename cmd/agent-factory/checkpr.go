@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -77,14 +78,16 @@ func runCheckPR(args []string) error {
 		return fmt.Errorf("load guardrails from base ref %s: %w", *base, err)
 	}
 
-	diff, err := gitOutput(repoRoot, "diff", "--name-only", *base+"..."+*head)
+	// --no-renames lists both sides of a move, and -z disables path quoting, so a frozen
+	// path cannot be renamed away or hidden behind an escaped file name.
+	diff, err := gitOutput(repoRoot, "diff", "--name-only", "--no-renames", "-z", *base+"..."+*head)
 	if err != nil {
 		return fmt.Errorf("list changed files: %w", err)
 	}
 	var changed []string
-	for _, line := range strings.Split(diff, "\n") {
-		if l := strings.TrimSpace(line); l != "" {
-			changed = append(changed, l)
+	for _, path := range strings.Split(diff, "\x00") {
+		if path != "" {
+			changed = append(changed, path)
 		}
 	}
 
@@ -104,14 +107,17 @@ func runCheckPR(args []string) error {
 	return nil
 }
 
+// gitOutput returns git's stdout only, so warnings on stderr cannot corrupt parsed output.
 func gitOutput(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
-	return string(out), nil
+	return stdout.String(), nil
 }

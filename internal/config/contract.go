@@ -32,7 +32,7 @@ func CompileGlob(pattern string) (*regexp.Regexp, error) {
 		return nil, fmt.Errorf("empty glob")
 	}
 	var b strings.Builder
-	b.WriteString("^")
+	b.WriteString("(?s)^") // (?s): git paths may contain newlines
 	for i := 0; i < len(p); i++ {
 		c := p[i]
 		switch {

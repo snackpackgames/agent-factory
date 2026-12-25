@@ -1328,3 +1328,96 @@ func TestIntegrationExamplesAdvancedLifecycle(t *testing.T) {
 		t.Fatalf("expected frozen path violation on result-block-only PR, err=%v\n%s", err, failOut)
 	}
 }
+
+// TestIntegrationCheckPRFrozenPathsCannotBeEvadedByDiffFormatting covers changes that
+// plain `git diff --name-only` misreports: renames list only the new path, and unusual
+// file names are quoted, so neither would match a frozen glob.
+func TestIntegrationCheckPRFrozenPathsCannotBeEvadedByDiffFormatting(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(t *testing.T, repo string, git func(args ...string))
+		want   string
+	}{
+		{
+			name: "rename out of a frozen directory",
+			mutate: func(t *testing.T, _ string, git func(args ...string)) {
+				git("mv", "verify/smoke.sh", "moved.sh")
+			},
+			want: "verify/smoke.sh",
+		},
+		{
+			name: "non-ASCII file name",
+			mutate: func(t *testing.T, repo string, _ func(args ...string)) {
+				if err := os.WriteFile(filepath.Join(repo, "verify", "\u00e9.sh"), []byte("x\n"), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			},
+			want: "verify/\u00e9.sh",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repo := t.TempDir()
+			t.Cleanup(func() {
+				// Git marks objects read-only, which blocks TempDir removal on Windows.
+				_ = filepath.Walk(repo, func(path string, _ os.FileInfo, err error) error {
+					if err == nil {
+						_ = os.Chmod(path, 0o777)
+					}
+					return nil
+				})
+			})
+			t.Chdir(repo)
+			git := func(args ...string) {
+				t.Helper()
+				if _, err := gitOutput(repo, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for path, content := range map[string]string{
+				".agent-factory/factory.yaml": `apiVersion: agent-factory/v1
+kind: Factory
+metadata: {name: demo, repo: owner/demo, default_branch: main}
+providers: {claude: {type: claude-code-schedule}}
+defaults: {provider: claude, time_zone: UTC}
+guardrails:
+  frozen_paths: [verify/**]
+`,
+				".agent-factory/automations/fix.yaml": `apiVersion: agent-factory/v1
+kind: Automation
+metadata: {name: fix}
+schedule: "0 1 * * *"
+prompt: {inline: Fix it.}
+`,
+				"verify/smoke.sh": "#!/bin/sh\necho one\necho two\nexit 0\n",
+			} {
+				full := filepath.Join(repo, filepath.FromSlash(path))
+				if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			git("init", "-q", "-b", "main")
+			git("config", "user.email", "test@example.com")
+			git("config", "user.name", "Test")
+			git("add", "-A")
+			git("commit", "-q", "-m", "base")
+			git("checkout", "-q", "-b", "af/fix/1")
+			tt.mutate(t, repo, git)
+			git("add", "-A")
+			git("commit", "-q", "-m", "change")
+
+			out, err := captureStdout(t, func() error {
+				return runCheckPR([]string{"--base", "main", "--branch", "af/fix/1"})
+			})
+			if err == nil {
+				t.Fatalf("check-pr passed a frozen-path change:\n%s", out)
+			}
+			if !strings.Contains(out, "modifies frozen paths: "+tt.want) {
+				t.Fatalf("report does not name %q:\n%s", tt.want, out)
+			}
+		})
+	}
+}
