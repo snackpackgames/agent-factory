@@ -11,6 +11,7 @@ Declare your scheduled routines, named providers, prompt templates, run contract
 - **YAML in Git is the single source of truth** — define prompts, schedules, models, and guardrails once instead of drifting across dashboards and workflow files.
 - **Multi-provider by design** — declare named providers under `providers:` in `factory.yaml` and route each automation to one provider or fan out across multiple providers (including hybrid Claude Code + Gemini factories).
 - **Provider-agnostic run contracts & PR checks** — every automation can declare an `objective`, `verify` commands, and required `output.artifacts`. `agent-factory check-pr` enforces `frozen_paths`, result blocks, and re-runs `verify`/`hidden_verify` from the base branch on PRs opened by *any* provider.
+- **Engineering standards by default** — one line (`standards: {}`) holds every agent to rules written as tests, local duplicate detection, strict permissions, and lean instruction files. See [`docs/standards.md`](docs/standards.md).
 - **Reusable prompt templates** — prompts can be inline Markdown, local files, or shared remote/local templates (`home://prompts/...`) with `{{VAR}}` substitution.
 - **Stateless Gemini reconciliation & safety caps** — for Gemini API providers, live triggers match deterministically by `<factory>/<automation>`, secrets stay write-only in Gemini Credentials (never in Git), and `validate` fails closed if cost/timeout guardrails are missing.
 - **Drop-in GitHub Action** — `uses: snackpackgames/agent-factory@main` validates configs, renders prompts/models for `anthropics/claude-code-action@v1`, posts Markdown `plan` diffs on PRs, reconciles Gemini triggers on merge, and runs `check-pr` on agent PRs.
@@ -204,7 +205,7 @@ Drop-in workflows live in [`examples/workflows/`](examples/workflows/):
     with:
       claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
       prompt: ${{ steps.af.outputs.prompt }}
-      claude_args: --model ${{ steps.af.outputs.model }}
+      claude_args: ${{ steps.af.outputs.claude_args }}   # model + tool permissions
   ```
 
 - **Claude `/schedule` Prompt Sync** ([`claude-schedule-sync.yml`](examples/workflows/claude-schedule-sync.yml)): validates `.agent-factory/` strictly on PRs and verifies checked-in rendered prompts under `.agent-factory/rendered/` match the compiled output.
@@ -292,6 +293,23 @@ A prompt hash or model that differs from the base config is a warning (skipped w
 
 ---
 
+## Engineering Standards
+
+Turn on the standards in `factory.yaml` and every automation is told about them in its prompt and held to them by `check-pr`:
+
+```yaml
+standards: {}
+```
+
+- **Rules are tests:** each `standards.rules` entry pairs a rule with the command that enforces it.
+- **No duplicate code:** a local vector index fails new code that nearly copies existing code, and `agent-factory search` finds code to reuse.
+- **Strict permissions:** `permissions.allow` / `deny` per automation, with broad grants rejected.
+- **Lean instructions:** `AGENTS.md`, `CLAUDE.md`, and similar files have a line budget.
+
+Standards are opt-in because they change every compiled prompt. New factories should start with them on, as all the [examples](examples/) do. [`docs/standards.md`](docs/standards.md) covers setup, tuning, and limits.
+
+---
+
 ## CLI Reference
 
 ### Provider-agnostic commands
@@ -302,7 +320,9 @@ A prompt hash or model that differs from the base config is a warning (skipped w
 | `agent-factory render` | Renders compiled prompt + run contract (`--format prompt\|json\|bootstrap`, `--out`, `--all --out-dir`, `--check`, `--provider`, `--respect-enabled`) |
 | `agent-factory status` | Shows live Gemini Trigger status alongside configured Claude Code and `gemini-interactions` automations (`--provider`, `--out-dir`) |
 | `agent-factory doctor` | Verifies offline readiness for Claude Code providers (bindings, contracts, guardrails, rendered prompts via `--out-dir`) and runs live Gemini API probes (`--provider`) |
-| `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify` (`--base`, `--branch`, `--body-file`, `--markdown`, `--no-verify`) |
+| `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify`, plus [standards](docs/standards.md) when enabled (`--base`, `--branch`, `--body-file`, `--markdown`, `--no-verify`) |
+| `agent-factory standards` | Checks your working tree against the factory's engineering standards (`--base`, `--no-rules`) |
+| `agent-factory search "<description>"` | Finds existing code to reuse, using a local vector index (`--limit`) |
 
 ### Gemini API commands
 

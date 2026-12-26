@@ -74,6 +74,18 @@ jobs:
         if: matrix.os != 'ubuntu-latest'
         run: go test -count=1 ./...
 
+  standards:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Check engineering standards
+        uses: ./
+        with:
+          command: standards
+
   fuzz:
     runs-on: ubuntu-latest
     steps:
@@ -88,6 +100,7 @@ jobs:
           go test -run=^$ -fuzz=FuzzCompileGlob -fuzztime=5s ./internal/config
           go test -run=^$ -fuzz=FuzzParseResultBlock -fuzztime=5s ./internal/prcheck
           go test -run=^$ -fuzz=FuzzTriggerWireDecoding -fuzztime=5s ./internal/gemini
+          go test -run=^$ -fuzz=FuzzChunkSource -fuzztime=5s ./internal/codeindex
 
   examples-and-action:
     runs-on: ubuntu-latest
@@ -148,6 +161,7 @@ jobs:
           OUT_ENABLED: ${{ steps.render_action.outputs.enabled }}
           OUT_MODEL: ${{ steps.render_action.outputs.model }}
           OUT_PROVIDER: ${{ steps.render_action.outputs.provider }}
+          OUT_CLAUDE_ARGS: ${{ steps.render_action.outputs.claude_args }}
           OUT_SHA: ${{ steps.render_action.outputs.prompt_sha256 }}
           OUT_PROMPT: ${{ steps.render_action.outputs.prompt }}
         run: |
@@ -157,3 +171,4 @@ jobs:
           test "${OUT_PROVIDER}" = "claude-action"
           test -n "${OUT_SHA}"
           test -n "${OUT_PROMPT}"
+          grep -q -- '--allowedTools "Read,Grep' <<< "${OUT_CLAUDE_ARGS}"

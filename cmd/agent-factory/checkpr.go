@@ -25,7 +25,7 @@ func runCheckPR(args []string) error {
 	branch := fs.String("branch", "", "PR head branch name [required]")
 	bodyFile := fs.String("body-file", "", "File containing the PR description ('-' for stdin)")
 	markdown := fs.Bool("markdown", false, "Format output as GitHub-flavored Markdown")
-	noVerify := fs.Bool("no-verify", false, "Skip re-running verify and hidden_verify commands")
+	noVerify := fs.Bool("no-verify", false, "Skip re-running verify, hidden_verify, and standards.rules commands")
 	verifyTimeout := fs.Duration("verify-timeout", 20*time.Minute, "Timeout per verify command")
 	tplDirs := kvFlags{}
 	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
@@ -53,44 +53,38 @@ func runCheckPR(args []string) error {
 		body = string(b)
 	}
 
-	repoRoot, err := gitOutput("", "rev-parse", "--show-toplevel")
-	if err != nil {
-		return fmt.Errorf("check-pr must run inside a git checkout: %w", err)
-	}
-	repoRoot = strings.TrimSpace(repoRoot)
-
-	baseTree, err := os.MkdirTemp("", "agent-factory-base-")
+	repoRoot, err := gitRoot()
 	if err != nil {
 		return err
 	}
-	if _, err := gitOutput(repoRoot, "worktree", "add", "--detach", baseTree, *base); err != nil {
-		os.RemoveAll(baseTree)
-		return fmt.Errorf("check out base ref %s (fetch full history, e.g. actions/checkout fetch-depth: 0): %w", *base, err)
+	baseTree, cleanup, err := checkoutBase(repoRoot, *base)
+	if err != nil {
+		return err
 	}
-	defer func() {
-		_, _ = gitOutput(repoRoot, "worktree", "remove", "--force", baseTree)
-		os.RemoveAll(baseTree)
-	}()
+	defer cleanup()
 
 	loaded, err := config.Load(filepath.Join(baseTree, *dir), config.LoadOptions{TemplateDirs: tplDirs})
 	if err != nil {
 		return fmt.Errorf("load guardrails from base ref %s: %w", *base, err)
 	}
 
-	diff, err := gitOutput(repoRoot, "diff", "--name-only", *base+"..."+*head)
+	// --no-renames lists both sides of a move, so moving a file out of a frozen path is caught.
+	changed, err := gitPaths(repoRoot, "diff", "--name-only", "--no-renames", *base+"..."+*head)
 	if err != nil {
 		return fmt.Errorf("list changed files: %w", err)
 	}
-	var changed []string
-	for _, line := range strings.Split(diff, "\n") {
-		if l := strings.TrimSpace(line); l != "" {
-			changed = append(changed, l)
-		}
-	}
 
 	rep := prcheck.Evaluate(prcheck.Input{Loaded: loaded, Branch: *branch, Body: body, ChangedFiles: changed})
+	if rep.IsAgentPR && loaded.Standards != nil {
+		if err := checkStandards(&rep, loaded.Standards, baseTree, repoRoot, changed); err != nil {
+			return err
+		}
+	}
 	if !*noVerify {
 		prcheck.RunVerify(context.Background(), &rep, loaded.HiddenVerify, repoRoot, *verifyTimeout, prcheck.ShellRunner)
+		if rep.IsAgentPR && loaded.Standards != nil {
+			prcheck.RunRules(context.Background(), &rep, loaded.Standards.Rules, repoRoot, *verifyTimeout, prcheck.ShellRunner)
+		}
 	}
 
 	if *markdown {

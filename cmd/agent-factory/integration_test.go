@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -829,47 +828,9 @@ prompt: { inline: "Fanout task" }
 // TestIntegrationCheckPRGitWorktreeAndTamperResistance runs runCheckPR inside a
 // real temporary git repository to verify base-ref worktree loading and tamper resistance.
 func TestIntegrationCheckPRGitWorktreeAndTamperResistance(t *testing.T) {
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available in PATH")
-	}
+	r := newGitRepo(t)
+	repo, runGit, write := r.dir, r.git, r.write
 
-	repo := t.TempDir()
-	// On Windows, git marks files under .git/objects as read-only, which causes
-	// t.TempDir()'s os.RemoveAll cleanup to fail with Access Denied unless made writable.
-	t.Cleanup(func() {
-		_ = filepath.Walk(repo, func(path string, info os.FileInfo, err error) error {
-			if err == nil && info != nil {
-				_ = os.Chmod(path, 0o700)
-			}
-			return nil
-		})
-	})
-	runGit := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repo
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Test",
-			"GIT_AUTHOR_EMAIL=test@example.local",
-			"GIT_COMMITTER_NAME=Test",
-			"GIT_COMMITTER_EMAIL=test@example.local",
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %s failed: %v\n%s", strings.Join(args, " "), err, string(out))
-		}
-	}
-	write := func(rel, content string) {
-		t.Helper()
-		p := filepath.Join(repo, rel)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-	}
-
-	runGit("init", "-b", "main")
 	write(".agent-factory/factory.yaml", `
 apiVersion: agent-factory/v1
 kind: Factory
@@ -917,14 +878,7 @@ output:
 	end := strings.Index(prompt[idx:], "-->")
 	resultBlock := prompt[idx : idx+end+3]
 
-	origWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(repo); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.Chdir(origWD) }()
+	r.chdir()
 
 	// 1. Legitimate agent PR passes check-pr cleanly.
 	runGit("checkout", "-b", "af/pickup/issue-7")
@@ -1225,37 +1179,12 @@ func TestIntegrationExamplesAdvancedLifecycle(t *testing.T) {
 	}
 
 	// 5. Repo-convention branches (`guardrails.branch_root: ""`): result-block-only PR detection in git.
-	if _, err := exec.LookPath("git"); err != nil {
-		t.Skip("git not available in PATH")
-	}
-	repo := t.TempDir()
-	t.Cleanup(func() {
-		_ = filepath.Walk(repo, func(path string, info os.FileInfo, err error) error {
-			if err == nil && info != nil {
-				_ = os.Chmod(path, 0o700)
-			}
-			return nil
-		})
-	})
+	r := newGitRepo(t)
+	repo, runGit := r.dir, r.git
 	copyTree(exampleRoot, repo)
 	if err := os.WriteFile(filepath.Join(repo, "app.txt"), []byte("v1\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runGit := func(args ...string) {
-		t.Helper()
-		cmd := exec.Command("git", args...)
-		cmd.Dir = repo
-		cmd.Env = append(os.Environ(),
-			"GIT_AUTHOR_NAME=Test",
-			"GIT_AUTHOR_EMAIL=test@example.local",
-			"GIT_COMMITTER_NAME=Test",
-			"GIT_COMMITTER_EMAIL=test@example.local",
-		)
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("git %s failed: %v\n%s", strings.Join(args, " "), err, string(out))
-		}
-	}
-	runGit("init", "-b", "main")
 	runGit("add", "-A")
 	runGit("commit", "-m", "initial base")
 
@@ -1274,14 +1203,7 @@ func TestIntegrationExamplesAdvancedLifecycle(t *testing.T) {
 	end := strings.Index(warmAuto.RenderedPrompt[idx:], "-->")
 	resultBlock := warmAuto.RenderedPrompt[idx : idx+end+3]
 
-	origWD, err := os.Getwd()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Chdir(repo); err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = os.Chdir(origWD) }()
+	r.chdir()
 
 	// 5a. Human PR on a repo-convention branch (`fix/issue-42`) without a result block is skipped.
 	runGit("checkout", "-b", "fix/issue-42")

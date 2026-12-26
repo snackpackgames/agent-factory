@@ -25,6 +25,7 @@ type renderedPayload struct {
 	Schedule           string              `json:"schedule"`
 	TimeZone           string              `json:"time_zone"`
 	Model              string              `json:"model,omitempty"`
+	ClaudeArgs         string              `json:"claude_args,omitempty"`
 	SourcePromptSHA256 string              `json:"source_prompt_sha256"`
 	PromptSHA256       string              `json:"prompt_sha256"`
 	Prompt             string              `json:"prompt"`
@@ -115,6 +116,7 @@ func runRender(args []string) error {
 			Schedule:           chosen.Schedule,
 			TimeZone:           chosen.TimeZone,
 			Model:              binding.Model,
+			ClaudeArgs:         binding.ClaudeArgs,
 			SourcePromptSHA256: chosen.SourcePromptSHA256,
 			PromptSHA256:       binding.PromptSHA256,
 			Prompt:             binding.RenderedPrompt,

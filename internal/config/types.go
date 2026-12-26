@@ -14,6 +14,44 @@ type Factory struct {
 	Templates   map[string]string         `yaml:"templates,omitempty"`
 	Credentials []CredentialRef           `yaml:"credentials,omitempty"`
 	Guardrails  GuardrailsConfig          `yaml:"guardrails,omitempty"`
+	Standards   *StandardsConfig          `yaml:"standards,omitempty"`
+}
+
+// StandardsConfig opts a factory into the engineering standards described in
+// docs/standards.md. An empty mapping (`standards: {}`) enables every default.
+// Like guardrails, standards are enforced from the PR's base ref.
+type StandardsConfig struct {
+	// Rules pair each written rule with the command that proves it holds.
+	Rules []RuleConfig `yaml:"rules,omitempty"`
+	// MaxInstructionLines caps each agent instruction file (default DefaultMaxInstructionLines).
+	MaxInstructionLines int `yaml:"max_instruction_lines,omitempty"`
+	// InstructionFiles are globs of instruction files (default DefaultInstructionFiles).
+	InstructionFiles []string          `yaml:"instruction_files,omitempty"`
+	Duplicates       *DuplicatesConfig `yaml:"duplicates,omitempty"`
+}
+
+// RuleConfig is a repository rule and the check that enforces it. Run is mandatory:
+// a rule nothing can check belongs in documentation, not here.
+type RuleConfig struct {
+	Name string `yaml:"name"`
+	Rule string `yaml:"rule"`
+	Run  string `yaml:"run"`
+}
+
+// DuplicatesConfig tunes near-duplicate detection on new code.
+type DuplicatesConfig struct {
+	// Threshold is the similarity in (0, 1] at which new code fails (default DefaultDuplicateThreshold).
+	Threshold float64 `yaml:"threshold,omitempty"`
+	// MinTokens skips declarations too small to be worth sharing (default DefaultDuplicateMinTokens).
+	MinTokens int `yaml:"min_tokens,omitempty"`
+	// Exclude adds globs to DefaultDuplicateExclude. Test files are always excluded.
+	Exclude []string `yaml:"exclude,omitempty"`
+}
+
+// PermissionsConfig lists Claude Code permission rules, e.g. "Read" or "Bash(go test:*)".
+type PermissionsConfig struct {
+	Allow []string `yaml:"allow,omitempty"`
+	Deny  []string `yaml:"deny,omitempty"`
 }
 
 // GuardrailsConfig holds factory-wide anchors that agent PRs are checked against.
@@ -64,6 +102,9 @@ type DefaultsConfig struct {
 	ExecutionTimeoutSeconds int      `yaml:"execution_timeout_seconds"`
 	MaxConsecutiveFailures  int      `yaml:"max_consecutive_failures"`
 	Environment             string   `yaml:"environment"`
+	// Permissions apply to every automation: an automation's allow list replaces
+	// this one, and deny lists are combined.
+	Permissions *PermissionsConfig `yaml:"permissions,omitempty"`
 }
 
 type CredentialRef struct {
@@ -127,6 +168,7 @@ type Automation struct {
 	Objective   *ObjectiveConfig   `yaml:"objective,omitempty"`
 	Verify      []VerifyStep       `yaml:"verify,omitempty"`
 	Output      *OutputConfig      `yaml:"output,omitempty"`
+	Permissions *PermissionsConfig `yaml:"permissions,omitempty"`
 }
 
 // ObjectiveConfig states what the automation is for and what "done" means.
@@ -173,6 +215,9 @@ type ProviderBinding struct {
 	Model          string
 	RenderedPrompt string
 	PromptSHA256   string
+	// ClaudeArgs are CLI flags for anthropics/claude-code-action (model and tool
+	// permissions). Empty for providers without SupportsToolFlags.
+	ClaudeArgs string
 }
 
 // ResolvedAutomation is a fully validated, merged, and rendered automation ready for planning/applying.
@@ -206,6 +251,8 @@ type ResolvedAutomation struct {
 	// HasContract is true when objective, verify, or output is declared and the
 	// run contract was appended to the prompt.
 	HasContract bool
+	// Permissions are the effective allow and deny lists.
+	Permissions PermissionsConfig
 	// BranchPrefix is the branch prefix this automation's PRs must use.
 	BranchPrefix string
 	// RunsPerDay is the worst-case number of scheduled runs on a matching day.
@@ -277,6 +324,8 @@ type LoadedFactory struct {
 	FrozenPaths  []string
 	BranchRoot   string
 	HiddenVerify []VerifyStep
+	// Standards is nil unless factory.yaml declares standards; defaults are filled in.
+	Standards *StandardsConfig
 	// WorstCaseDailyTokens sums RunsPerDay * MaxTotalTokens across enabled automation provider bindings.
 	WorstCaseDailyTokens int64
 	// Warnings are non-fatal findings (fatal under `validate --strict`).

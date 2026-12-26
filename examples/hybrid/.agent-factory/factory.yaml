@@ -42,3 +42,7 @@ guardrails:
     - .agent-factory/**
     - .github/workflows/**
   max_daily_tokens: 2000000
+
+# Engineering standards for every automation (docs/standards.md): reuse before writing,
+# tests with every change, lean instruction files, and strict permissions.
+standards: {}

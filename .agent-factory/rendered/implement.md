@@ -15,7 +15,7 @@ You are running the autonomous `implement` routine for `snackpackgames/agent-fac
 4. **Branch from `origin/main`:** Create `af/implement/<n>-<short-slug>` off `origin/main`.
 5. **Implement strictly within scope:**
    - Deliver every item in the issue's Deliverables and Acceptance Criteria while respecting its Non-Goals.
-   - Uphold all `AGENTS.md` invariants: zero extra `go.mod` dependencies beyond Go stdlib + `gopkg.in/yaml.v3`, exact bijective `schemas/*.json` lockstep, `CapabilitiesFor` provider routing, Windows-safe `t.Cleanup` for temp git repos/files, and zero private org repo names, personal emails, or secrets in public files.
+   - Follow the repository rules listed under Engineering standards below. Keep private org repo names, personal emails, and secrets out of public files.
    - Use canonical `GLOSSARY.md` vocabulary across code, docs, and tests.
 6. **Verify thoroughly:** Run every verification command below plus any new fuzz or smoke checks required by the issue. All must pass before opening a PR.
 7. **Open the pull request as a draft** (`gh pr create --draft`):
@@ -33,6 +33,27 @@ You are running the autonomous `implement` routine for `snackpackgames/agent-fac
 
 ---
 
+## Engineering standards
+
+These are checked automatically on your pull request.
+
+- **Reuse first.** Before writing a function, run `agent-factory search "<what it does>"` and reuse or extend a match. New code at least 85% similar to other code in the repository fails review.
+- **Test every behavior change**, with a test that fails without it. Do not delete, skip, or loosen a test to get a pass.
+- **Turn rules into checks.** Enforce a new convention with a test or lint, not prose. Agent instruction files must stay within 60 lines.
+- **Stay within your permissions.** If a command is denied, report it; do not work around it.
+
+Repository rules, each enforced by its command:
+
+- `dependencies`: go.mod requires only gopkg.in/yaml.v3 beyond the standard library. Check: `go test ./internal/repolint -run TestDependencies`
+- `schema-lockstep`: Go YAML types and schemas/*.json declare exactly the same fields and enums. Check: `go test ./internal/config -run TestJSONSchemasMatchGoDSLTypes`
+- `provider-capabilities`: Provider behavior is routed through CapabilitiesFor, never by comparing ProviderType constants. Check: `go test ./internal/repolint -run TestProviderRouting`
+- `workflow-permissions`: Every workflow declares least-privilege top-level permissions. Check: `go test ./internal/repolint -run TestWorkflowPermissions`
+- `windows-safe-git-tests`: Tests create git repositories through newGitRepo so Windows cleanup works. Check: `go test ./internal/repolint -run TestGitRepoHelper`
+
+Before opening a pull request, run `agent-factory standards --base origin/main` and fix every failure. If `agent-factory` is missing, install it with `go install github.com/snackpackgames/agent-factory/cmd/agent-factory@main`; if you cannot, say so in the pull request.
+
+---
+
 ## Agent Factory run contract
 
 Automation: `agent-factory/implement`
@@ -44,8 +65,7 @@ Implement one unblocked ready-for-agent issue cleanly with minimal diff, full te
 ### Done when
 
 - Every deliverable and acceptance criterion in the claimed issue is implemented and verified.
-- go.mod stays limited to the Go standard library plus gopkg.in/yaml.v3.
-- All schemas/*.json files are valid JSON and remain in bijective lockstep with Go struct tags and enums.
+- agent-factory standards passes, including every repository rule.
 - All verification commands exit 0 with total statement coverage at least 75%.
 - Pull request follows .github/pull_request_template.md with Conventional Commit title, matching milestone, labels, and Closes #<n>.
 
@@ -68,19 +88,18 @@ Run every command below from the repository root. All must exit 0. They are re-r
 ### Pull request requirements
 
 - The branch name must start with `af/implement/`.
-- Do not modify these paths; changes there fail review automatically: `.agent-factory/**`, `.github/workflows/agent-pr-check.yml`, `.github/workflows/claude-schedule-sync.yml`.
+- Do not modify these paths; changes there fail review automatically: `.agent-factory/**`, `.github/workflows/agent-pr-check.yml`, `.github/workflows/claude-schedule-sync.yml`, `internal/repolint/**`, `.claude/settings*.json`.
 - End the pull request description with this block, filled in truthfully and kept as valid JSON. Set `met` to false for any criterion you did not meet, and report real exit codes; an honest failure is better than a false pass.
 
 ```
 <!-- agent-factory:result
 {
   "automation": "agent-factory/implement",
-  "prompt_sha256": "238491a90e1457ffa7414e1999db7172ff19f97ec4edf26ffed4bece8e0e17c3",
+  "prompt_sha256": "0a9a55b15ca72e3a7556fd81160b967afafd733b1948c7a3f22c2d5d90260ec9",
   "model": "<model used>",
   "done_when": [
     {"criterion": "Every deliverable and acceptance criterion in the claimed issue is implemented and verified.", "met": true, "evidence": "<how you know>"},
-    {"criterion": "go.mod stays limited to the Go standard library plus gopkg.in/yaml.v3.", "met": true, "evidence": "<how you know>"},
-    {"criterion": "All schemas/*.json files are valid JSON and remain in bijective lockstep with Go struct tags and enums.", "met": true, "evidence": "<how you know>"},
+    {"criterion": "agent-factory standards passes, including every repository rule.", "met": true, "evidence": "<how you know>"},
     {"criterion": "All verification commands exit 0 with total statement coverage at least 75%.", "met": true, "evidence": "<how you know>"},
     {"criterion": "Pull request follows .github/pull_request_template.md with Conventional Commit title, matching milestone, labels, and Closes #<n>.", "met": true, "evidence": "<how you know>"}
   ],

@@ -338,6 +338,40 @@ func renderedFileStatus(path, want string) string {
 	return "stale"
 }
 
+// reportSettingsDeny warns about deny rules that this provider can only pick up from the
+// repository's .claude/settings.json, because it takes no per-run tool flags.
+func reportSettingsDeny(path string, bound []providerAutomation) {
+	var settings struct {
+		Permissions struct {
+			Deny []string `json:"deny"`
+		} `json:"permissions"`
+	}
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		err = json.Unmarshal(raw, &settings)
+	}
+	if err != nil && !os.IsNotExist(err) {
+		fmt.Printf("  WARN .claude/settings.json: %v\n", err)
+		return
+	}
+	have := map[string]bool{}
+	for _, r := range settings.Permissions.Deny {
+		have[r] = true
+	}
+	var missing []string
+	for _, item := range bound {
+		for _, r := range item.auto.Permissions.Deny {
+			if !have[r] {
+				have[r] = true
+				missing = append(missing, r)
+			}
+		}
+	}
+	if len(missing) > 0 {
+		fmt.Printf("  WARN .claude/settings.json does not deny: %s\n", strings.Join(missing, ", "))
+	}
+}
+
 func runOfflineDoctor(loaded *config.LoadedFactory, np provider.NamedProvider, flagOutDir string, explicitOutDir bool) error {
 	caps, err := config.CapabilitiesFor(np.Config.Type)
 	if err != nil {
@@ -396,6 +430,15 @@ func runOfflineDoctor(loaded *config.LoadedFactory, np provider.NamedProvider, f
 	}
 	if len(loaded.HiddenVerify) > 0 {
 		fmt.Printf("  OK   guardrails.hidden_verify=%d step(s)\n", len(loaded.HiddenVerify))
+	}
+	if loaded.Standards == nil {
+		fmt.Println("  WARN standards are off; add `standards: {}` to factory.yaml (see docs/standards.md)")
+	} else {
+		fmt.Printf("  OK   standards=on rules=%d max_instruction_lines=%d duplicate_threshold=%g\n",
+			len(loaded.Standards.Rules), loaded.Standards.MaxInstructionLines, loaded.Standards.Duplicates.Threshold)
+	}
+	if !caps.SupportsToolFlags && len(bound) > 0 {
+		reportSettingsDeny(filepath.Join(filepath.Dir(loaded.RootDir), ".claude", "settings.json"), bound)
 	}
 	for _, item := range bound {
 		if !item.auto.HasContract {

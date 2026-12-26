@@ -22,3 +22,11 @@ guardrails:
   frozen_paths:
     - .agent-factory/**
     - .github/workflows/**
+
+# Engineering standards for every automation (docs/standards.md): reuse before writing,
+# tests with every change, lean instruction files, and strict permissions.
+standards:
+  rules:                          # each rule names the command that enforces it
+    - name: formatting
+      rule: Go code is gofmt-clean.
+      run: test -z "$(gofmt -l .)"

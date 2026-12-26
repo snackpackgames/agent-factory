@@ -130,6 +130,18 @@ _Avoid_: Setting, config var
 Adopting the Open Factory Spec's file formats for skills, scorers, and repositories without claiming conformance to the spec as a whole.
 _Avoid_: OFS-conformant, OFS-compatible
 
+**Engineering Standards**:
+The opt-in `standards` block of a factory: rules, duplicate protection, permissions, and instruction budgets that every Routine is told about and the Validity Gate enforces.
+_Avoid_: Guidelines, best practices, conventions
+
+**Repository Rule**:
+A one-sentence rule paired with the command that proves it holds, declared under `standards.rules`.
+_Avoid_: Invariant (for unenforced prose), convention
+
+**Instruction File**:
+A file an agent loads into every run, such as `AGENTS.md` or `CLAUDE.md`, held to a line budget.
+_Avoid_: Prompt, rules file, context file
+
 ### Pipeline
 
 **Routine**:

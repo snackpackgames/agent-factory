@@ -96,6 +96,15 @@
           "description": "Keys that must be present and non-empty in the PR result block's artifacts object (e.g. build_url, playtest_video)."
         }
       }
+    },
+    "permissions": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Tool permissions. An allow list replaces defaults.permissions.allow; deny lists are combined.",
+      "properties": {
+        "allow": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Claude Code permission rules to pre-approve, e.g. Read or Bash(go test:*). A bare Bash or * is rejected. Enforced for claude-code-action." },
+        "deny": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Claude Code permission rules to deny. Deny always wins over allow." }
+      }
     }
   }
 }

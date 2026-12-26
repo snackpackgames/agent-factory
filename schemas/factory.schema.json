@@ -52,7 +52,16 @@
         "max_cumulative_tokens": { "type": "integer", "minimum": 1, "description": "Hard client-side cap on cumulative interaction usage.total_tokens enforced during exec polling." },
         "execution_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
         "max_consecutive_failures": { "type": "integer", "minimum": 1 },
-        "environment": { "type": "string" }
+        "environment": { "type": "string" },
+        "permissions": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Tool permissions for every automation. An automation's allow list replaces this one; deny lists are combined.",
+          "properties": {
+            "allow": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Claude Code permission rules to pre-approve, e.g. Read or Bash(go test:*). A bare Bash or * is rejected. Enforced for claude-code-action." },
+            "deny": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Claude Code permission rules to deny. Deny always wins over allow." }
+          }
+        }
       }
     },
     "templates": {
@@ -98,6 +107,43 @@
           "type": "integer",
           "minimum": 0,
           "description": "Fail validation when the worst-case daily spend (runs/day x max_total_tokens over enabled automations) exceeds this."
+        }
+      }
+    },
+    "standards": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Opt in to the engineering standards in docs/standards.md. `standards: {}` enables every default. Enforced by `agent-factory standards` and `check-pr`.",
+      "properties": {
+        "rules": {
+          "type": "array",
+          "description": "Repository rules, each paired with the command that enforces it. Rendered into every prompt and re-run by check-pr.",
+          "items": {
+            "type": "object",
+            "required": ["name", "rule", "run"],
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]*$" },
+              "rule": { "type": "string", "minLength": 1, "description": "The rule in one sentence." },
+              "run": { "type": "string", "minLength": 1, "description": "Shell command run from the repository root; must exit 0 when the rule holds." }
+            }
+          }
+        },
+        "max_instruction_lines": { "type": "integer", "minimum": 1, "default": 200, "description": "Line budget for each agent instruction file." },
+        "instruction_files": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Globs of instruction files. Defaults to AGENTS.md, CLAUDE.md, and GEMINI.md at any depth plus .claude/rules/**/*.md."
+        },
+        "duplicates": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Near-duplicate detection on new code, using a local vector index.",
+          "properties": {
+            "threshold": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.85, "description": "Similarity at which new code fails." },
+            "min_tokens": { "type": "integer", "minimum": 1, "default": 60, "description": "Ignore declarations smaller than this." },
+            "exclude": { "type": "array", "items": { "type": "string", "minLength": 1 }, "description": "Globs to skip, in addition to vendored and generated code. Test files are always skipped." }
+          }
         }
       }
     }

@@ -21,3 +21,24 @@ guardrails:
     - .agent-factory/**
     - .github/workflows/agent-pr-check.yml
     - .github/workflows/claude-schedule-sync.yml
+    - internal/repolint/**      # the checks behind standards.rules
+
+# See docs/standards.md. Each rule is enforced by its command; keep prose out of AGENTS.md.
+standards:
+  max_instruction_lines: 60
+  rules:
+    - name: dependencies
+      rule: go.mod requires only gopkg.in/yaml.v3 beyond the standard library.
+      run: go test ./internal/repolint -run TestDependencies
+    - name: schema-lockstep
+      rule: Go YAML types and schemas/*.json declare exactly the same fields and enums.
+      run: go test ./internal/config -run TestJSONSchemasMatchGoDSLTypes
+    - name: provider-capabilities
+      rule: Provider behavior is routed through CapabilitiesFor, never by comparing ProviderType constants.
+      run: go test ./internal/repolint -run TestProviderRouting
+    - name: workflow-permissions
+      rule: Every workflow declares least-privilege top-level permissions.
+      run: go test ./internal/repolint -run TestWorkflowPermissions
+    - name: windows-safe-git-tests
+      rule: Tests create git repositories through newGitRepo so Windows cleanup works.
+      run: go test ./internal/repolint -run TestGitRepoHelper

@@ -389,12 +389,13 @@ func CollectOwnedTriggerNames(loaded *config.LoadedFactory, providerNames []stri
 }
 
 func nonTriggerHint(t config.ProviderType) string {
-	switch t {
-	case config.ProviderTypeGeminiInteractions:
-		return "use `agent-factory exec`"
-	case config.ProviderTypeClaudeCodeSchedule, config.ProviderTypeClaudeCodeAction:
-		return "use `agent-factory render`"
-	default:
+	caps, err := config.CapabilitiesFor(t)
+	switch {
+	case err != nil:
 		return "not trigger-managed"
+	case caps.DirectExec:
+		return "use `agent-factory exec`"
+	default:
+		return "use `agent-factory render`"
 	}
 }

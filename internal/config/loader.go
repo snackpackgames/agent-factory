@@ -48,6 +48,11 @@ func Load(factoryDir string, opts LoadOptions) (*LoadedFactory, error) {
 		return nil, fmt.Errorf("invalid factory.yaml: %w", err)
 	}
 
+	standards, err := resolveStandards(factory.Standards)
+	if err != nil {
+		return nil, fmt.Errorf("invalid factory.yaml: %w", err)
+	}
+
 	declaredCreds := make(map[string]CredentialRef, len(factory.Credentials))
 	for _, c := range factory.Credentials {
 		if c.ID == "" {
@@ -73,6 +78,10 @@ func Load(factoryDir string, opts LoadOptions) (*LoadedFactory, error) {
 	if frozen == nil {
 		frozen = append([]string(nil), DefaultFrozenPaths...)
 	}
+	if standards != nil {
+		// Tool permissions are only strict if the run they govern cannot edit them.
+		frozen = appendMissing(frozen, ClaudeSettingsGlob)
+	}
 	branchRoot := DefaultBranchRoot
 	if factory.Guardrails.BranchRoot != nil {
 		branchRoot = strings.TrimSpace(*factory.Guardrails.BranchRoot)
@@ -87,6 +96,7 @@ func Load(factoryDir string, opts LoadOptions) (*LoadedFactory, error) {
 		opts:             opts,
 		frozen:           frozen,
 		branchRoot:       branchRoot,
+		standards:        standards,
 	}
 	automations, err := loadAutomations(rctx)
 	if err != nil {
@@ -103,6 +113,7 @@ func Load(factoryDir string, opts LoadOptions) (*LoadedFactory, error) {
 		FrozenPaths:      frozen,
 		BranchRoot:       branchRoot,
 		HiddenVerify:     factory.Guardrails.HiddenVerify,
+		Standards:        standards,
 	}
 	if err := lintFactory(lf, factory.Guardrails.MaxDailyTokens); err != nil {
 		return nil, fmt.Errorf("invalid factory.yaml: %w", err)
@@ -114,6 +125,9 @@ func loadYAML[T any](path string) (T, error) {
 	var out T
 	raw, err := os.ReadFile(path)
 	if err != nil {
+		return out, err
+	}
+	if err := rejectNullStandards(raw); err != nil {
 		return out, err
 	}
 	dec := yaml.NewDecoder(strings.NewReader(string(raw)))
@@ -395,6 +409,7 @@ type resolveContext struct {
 	opts             LoadOptions
 	frozen           []string
 	branchRoot       string
+	standards        *StandardsConfig
 }
 
 func loadAutomations(rctx resolveContext) ([]ResolvedAutomation, error) {
@@ -601,9 +616,18 @@ func resolveAutomation(rctx resolveContext, autoPath string, auto Automation) (R
 	if auto.Output != nil {
 		ra.OutputArtifacts = auto.Output.Artifacts
 	}
-	// The contract is opt-in: automations without objective/verify/output keep their
+	bound := make([]ProviderConfig, len(providerNames))
+	for i, pName := range providerNames {
+		bound[i] = providers[pName]
+	}
+	ra.Permissions, err = resolvePermissions(factory.Defaults.Permissions, auto.Permissions, rctx.standards, bound)
+	if err != nil {
+		return zero, err
+	}
+
+	// The contract is opt-in: without standards or objective/verify/output, automations keep their
 	// prompt byte-for-byte, so adopting this release does not replace live triggers.
-	ra.HasContract = auto.Objective != nil || len(auto.Verify) > 0 || auto.Output != nil
+	ra.HasContract = rctx.standards != nil || auto.Objective != nil || len(auto.Verify) > 0 || auto.Output != nil
 
 	bindings := make([]ProviderBinding, 0, len(providerNames))
 	for _, pName := range providerNames {
@@ -631,9 +655,16 @@ func resolveAutomation(rctx resolveContext, autoPath string, auto Automation) (R
 		if ra.HasContract {
 			raForContract := ra
 			raForContract.Model = model
+			if rctx.standards != nil {
+				promptText += RenderStandards(*rctx.standards, firstNonEmpty(factory.Metadata.DefaultBranch, "main"))
+			}
 			promptText += RenderContract(factory.Metadata.Name, raForContract, rctx.frozen)
 		}
 		sum := sha256.Sum256([]byte(promptText))
+		toolFlags := ""
+		if caps.SupportsToolFlags {
+			toolFlags = claudeArgs(model, ra.Permissions)
+		}
 
 		bindings = append(bindings, ProviderBinding{
 			ProviderName:   pName,
@@ -643,6 +674,7 @@ func resolveAutomation(rctx resolveContext, autoPath string, auto Automation) (R
 			Model:          model,
 			RenderedPrompt: promptText,
 			PromptSHA256:   hex.EncodeToString(sum[:]),
+			ClaudeArgs:     toolFlags,
 		})
 	}
 

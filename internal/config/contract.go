@@ -318,6 +318,7 @@ func lintFactory(lf *LoadedFactory, maxDaily int64) error {
 				n, len(users), strings.Join(users, ", ")))
 		}
 	}
+	lf.Warnings = append(lf.Warnings, lintStandards(lf)...)
 	lf.WorstCaseDailyTokens = total
 	if maxDaily > 0 && total > maxDaily {
 		return fmt.Errorf("worst-case daily spend %d tokens exceeds guardrails.max_daily_tokens %d (sum of runs/day x max_total_tokens over enabled automations)", total, maxDaily)
