@@ -78,6 +78,8 @@ func main() {
 		err = runCheckPR(args)
 	case "standards":
 		err = runStandards(args)
+	case "hook":
+		err = runHook(args)
 	case "search":
 		err = runSearch(args)
 	case "version", "-v", "--version":
@@ -133,6 +135,7 @@ Commands:
   credentials      Manage write-only Gemini API credentials (list, create, rotate, delete)
   check-pr         Check an agent PR against guardrails read from its base ref (offline)
   standards        Check the working tree against the factory's engineering standards (offline)
+  hook             Run the standards as a Claude Code PostToolUse or Stop hook (reads the event on stdin)
   search           Find existing code similar to a description before writing new code (offline)
   version          Print CLI version
 

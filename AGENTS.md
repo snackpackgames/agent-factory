@@ -6,7 +6,7 @@ Repository guidance for coding agents working in `snackpackgames/agent-factory`.
 
 - Run `go run ./cmd/agent-factory search "<what you need>"` and reuse or extend a match.
 - Repository rules are tests, listed with their commands under `standards.rules` in [`.agent-factory/factory.yaml`](.agent-factory/factory.yaml). Add a new rule there with a check, not here as prose ([why](docs/standards.md)).
-- Before opening a PR, run `go run ./cmd/agent-factory standards` plus the checks in [`CONTRIBUTING.md`](CONTRIBUTING.md#development-setup).
+- Before opening a PR, run `make check`. If the same check fails three times, stop and report it.
 
 ## Opening or Updating a Pull Request
 

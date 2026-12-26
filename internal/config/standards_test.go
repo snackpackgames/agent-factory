@@ -104,6 +104,9 @@ func TestStandardsFailClosed(t *testing.T) {
 		{"threshold above one", "standards: {duplicates: {threshold: 1.5}}\n", "schedule", "", "threshold"},
 		{"negative tokens", "standards: {duplicates: {min_tokens: -1}}\n", "schedule", "", "min_tokens"},
 		{"empty glob", "standards: {instruction_files: ['']}\n", "schedule", "", "instruction_files"},
+		{"boundary without imports", "standards: {boundaries: [{paths: [a/**]}]}\n", "schedule", "", "needs paths and deny_imports"},
+		{"boundary without paths", "standards: {boundaries: [{deny_imports: [a/**]}]}\n", "schedule", "", "needs paths and deny_imports"},
+		{"negative attempts", "standards: {max_attempts: -1}\n", "schedule", "", "max_attempts"},
 		{"action without allow", "standards: {}\n", "action", "", "require permissions.allow"},
 		{"unenforceable allow", "", "schedule", allow("Read"), "only enforced for"},
 		{"bare Bash", "", "action", allow("Bash"), "too broad"},
@@ -124,6 +127,36 @@ func TestStandardsFailClosed(t *testing.T) {
 	}
 	if _, err := loadStandardsFactory(t, "", "action", allow("mcp__github__*")); err != nil {
 		t.Errorf("one server's MCP tools should be allowed: %v", err)
+	}
+}
+
+func TestFrozenPathsBlockEditsForToolFlagProviders(t *testing.T) {
+	extra := "standards: {}\ndefaults:\n  permissions: {allow: [Read]}\n"
+	lf, err := loadStandardsFactory(t, extra, "action", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if args := lf.Automations[0].Providers[0].ClaudeArgs; !strings.Contains(args, "Edit(./.github/workflows/**)") || !strings.Contains(args, "Edit(./.claude/settings*.json)") {
+		t.Errorf("frozen paths are editable: %s", args)
+	}
+	lf, err = loadStandardsFactory(t, extra, "schedule", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if deny := strings.Join(lf.Automations[0].Permissions.Deny, " "); strings.Contains(deny, "Edit(") {
+		t.Errorf("shared settings should not be asked to block edits: %s", deny)
+	}
+}
+
+func TestStandardsPromptStatesBoundariesAndCap(t *testing.T) {
+	lf, err := loadStandardsFactory(t, "standards:\n  max_attempts: 4\n  boundaries:\n    - {paths: [domain/**], deny_imports: [infra/**], reason: Point inward.}\n", "schedule", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"Stop after 4 failed attempts", "`domain/**` must not import `infra/**`. Point inward."} {
+		if !strings.Contains(lf.Automations[0].RenderedPrompt, want) {
+			t.Errorf("prompt is missing %q", want)
+		}
 	}
 }
 

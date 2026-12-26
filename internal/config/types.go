@@ -28,6 +28,17 @@ type StandardsConfig struct {
 	// InstructionFiles are globs of instruction files (default DefaultInstructionFiles).
 	InstructionFiles []string          `yaml:"instruction_files,omitempty"`
 	Duplicates       *DuplicatesConfig `yaml:"duplicates,omitempty"`
+	// Boundaries fence in the architecture by forbidding imports.
+	Boundaries []BoundaryConfig `yaml:"boundaries,omitempty"`
+	// MaxAttempts caps how often an agent may retry failing checks (default DefaultMaxAttempts).
+	MaxAttempts int `yaml:"max_attempts,omitempty"`
+}
+
+// BoundaryConfig forbids files under Paths from importing anything matching DenyImports.
+type BoundaryConfig struct {
+	Paths       []string `yaml:"paths"`
+	DenyImports []string `yaml:"deny_imports"`
+	Reason      string   `yaml:"reason,omitempty"`
 }
 
 // RuleConfig is a repository rule and the check that enforces it. Run is mandatory:

@@ -103,6 +103,7 @@ func TestJSONSchemasMatchGoDSLTypes(t *testing.T) {
 		{"GuardrailsConfig", reflect.TypeOf(GuardrailsConfig{}), digObject(t, factorySchema, "properties", "guardrails")},
 		{"StandardsConfig", reflect.TypeOf(StandardsConfig{}), digObject(t, factorySchema, "properties", "standards")},
 		{"RuleConfig", reflect.TypeOf(RuleConfig{}), digObject(t, factorySchema, "properties", "standards", "properties", "rules", "items")},
+		{"BoundaryConfig", reflect.TypeOf(BoundaryConfig{}), digObject(t, factorySchema, "properties", "standards", "properties", "boundaries", "items")},
 		{"DuplicatesConfig", reflect.TypeOf(DuplicatesConfig{}), digObject(t, factorySchema, "properties", "standards", "properties", "duplicates")},
 		{"DefaultsPermissions", reflect.TypeOf(PermissionsConfig{}), digObject(t, factorySchema, "properties", "defaults", "properties", "permissions")},
 		{"AutomationPermissions", reflect.TypeOf(PermissionsConfig{}), digObject(t, autoSchema, "properties", "permissions")},

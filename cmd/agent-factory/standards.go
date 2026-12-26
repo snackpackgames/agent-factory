@@ -39,35 +39,8 @@ func runStandards(args []string) error {
 	if loaded.Standards == nil {
 		return fmt.Errorf("standards are not enabled; add `standards: {}` to %s/factory.yaml", *dir)
 	}
-	ref := *base
-	if ref == "" {
-		ref = "origin/main"
-		if b := loaded.Factory.Metadata.DefaultBranch; b != "" {
-			ref = "origin/" + b
-		}
-	}
-	mergeBase, err := gitOutput(repoRoot, "merge-base", ref, "HEAD")
+	rep, _, err := checkWorkingTree(repoRoot, loaded, *base, "")
 	if err != nil {
-		return fmt.Errorf("find merge base with %s (fetch full history first): %w", ref, err)
-	}
-	mergeBase = strings.TrimSpace(mergeBase)
-
-	changed, err := gitPaths(repoRoot, "diff", "--name-only", "--no-renames", mergeBase)
-	if err != nil {
-		return err
-	}
-	untracked, err := gitPaths(repoRoot, "ls-files", "--others", "--exclude-standard")
-	if err != nil {
-		return err
-	}
-	baseTree, cleanup, err := checkoutBase(repoRoot, mergeBase)
-	if err != nil {
-		return err
-	}
-	defer cleanup()
-
-	var rep prcheck.Report
-	if err := checkStandards(&rep, loaded.Standards, baseTree, repoRoot, append(changed, untracked...)); err != nil {
 		return err
 	}
 	if !*noRules {
@@ -78,6 +51,51 @@ func runStandards(args []string) error {
 		return &exitCodeError{code: 1}
 	}
 	return nil
+}
+
+// checkWorkingTree runs the static standards checks on everything that differs from the
+// merge base with ref, or on a single changed file when only is set. It also returns the
+// files it checked.
+func checkWorkingTree(repoRoot string, loaded *config.LoadedFactory, ref, only string) (prcheck.Report, []string, error) {
+	var rep prcheck.Report
+	if ref == "" {
+		ref = "origin/main"
+		if b := loaded.Factory.Metadata.DefaultBranch; b != "" {
+			ref = "origin/" + b
+		}
+	}
+	mergeBase, err := gitOutput(repoRoot, "merge-base", ref, "HEAD")
+	if err != nil {
+		return rep, nil, fmt.Errorf("find merge base with %s (fetch full history first): %w", ref, err)
+	}
+	mergeBase = strings.TrimSpace(mergeBase)
+	changed, err := gitPaths(repoRoot, "diff", "--name-only", "--no-renames", mergeBase)
+	if err != nil {
+		return rep, nil, err
+	}
+	untracked, err := gitPaths(repoRoot, "ls-files", "--others", "--exclude-standard")
+	if err != nil {
+		return rep, nil, err
+	}
+	changed = append(changed, untracked...)
+	if only != "" {
+		var kept []string
+		for _, f := range changed {
+			if f == only {
+				kept = append(kept, f)
+			}
+		}
+		changed = kept
+	}
+	if len(changed) == 0 && only != "" {
+		return rep, nil, nil
+	}
+	baseTree, cleanup, err := checkoutBase(repoRoot, mergeBase)
+	if err != nil {
+		return rep, nil, err
+	}
+	defer cleanup()
+	return rep, changed, checkStandards(&rep, loaded.Standards, baseTree, repoRoot, changed)
 }
 
 func checkStandards(rep *prcheck.Report, s *config.StandardsConfig, baseTree, headDir string, changed []string) error {

@@ -35,12 +35,18 @@ You are running the autonomous `implement` routine for `snackpackgames/agent-fac
 
 ## Engineering standards
 
-These are checked automatically on your pull request.
+Your pull request is checked against these.
 
 - **Reuse first.** Before writing a function, run `agent-factory search "<what it does>"` and reuse or extend a match. New code at least 85% similar to other code in the repository fails review.
-- **Test every behavior change**, with a test that fails without it. Do not delete, skip, or loosen a test to get a pass.
+- **Write acceptance criteria as tests before the code.** Assert expected values independently: never compute them with the code under test. Use property or fuzz tests where inputs vary, and commit every input that broke the code. Do not delete, skip, or loosen a test to get a pass.
+- **Hide steps behind simple interfaces.** If callers must make calls in a certain order, offer one call that does it.
+- **Read a function's definition before calling it.** Do not guess signatures or return types.
+- **Fix the source, not the output.** Change what generates a file, then regenerate it.
 - **Turn rules into checks.** Enforce a new convention with a test or lint, not prose. Agent instruction files must stay within 60 lines.
 - **Stay within your permissions.** If a command is denied, report it; do not work around it.
+- **Stop after 3 failed attempts** at the same check. Report what fails and what you tried.
+- **Import boundary:** `internal/config/**`, `internal/codeindex/**` must not import `github.com/snackpackgames/agent-factory/**`. These packages are leaves that everything else builds on.
+- **Import boundary:** `internal/**` must not import `github.com/snackpackgames/agent-factory/cmd/**`. Commands depend on internal packages, never the reverse.
 
 Repository rules, each enforced by its command:
 

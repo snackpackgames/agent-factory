@@ -17,6 +17,8 @@ const (
 	DefaultDuplicateThreshold = 0.85
 	// DefaultDuplicateMinTokens skips one-line wrappers and accessors.
 	DefaultDuplicateMinTokens = 60
+	// DefaultMaxAttempts stops a failing fix loop before it burns the budget.
+	DefaultMaxAttempts = 3
 	// ClaudeSettingsGlob is always frozen when standards are enabled.
 	ClaudeSettingsGlob = ".claude/settings*.json"
 )
@@ -88,6 +90,25 @@ func resolveStandards(s *StandardsConfig) (*StandardsConfig, error) {
 		return nil, err
 	}
 
+	for i, b := range out.Boundaries {
+		field := fmt.Sprintf("standards.boundaries[%d]", i)
+		if len(b.Paths) == 0 || len(b.DenyImports) == 0 {
+			return nil, fmt.Errorf("%s needs paths and deny_imports", field)
+		}
+		if err := validateGlobs(field+".paths", b.Paths); err != nil {
+			return nil, err
+		}
+		if err := validateGlobs(field+".deny_imports", b.DenyImports); err != nil {
+			return nil, err
+		}
+	}
+	if out.MaxAttempts < 0 {
+		return nil, fmt.Errorf("standards.max_attempts must be > 0")
+	}
+	if out.MaxAttempts == 0 {
+		out.MaxAttempts = DefaultMaxAttempts
+	}
+
 	d := DuplicatesConfig{}
 	if s.Duplicates != nil {
 		d = *s.Duplicates
@@ -133,7 +154,7 @@ func MatchAny(globs []string, p string) bool {
 
 // resolvePermissions merges defaults with the automation's own lists and fails closed on
 // rules that are malformed, too broad, or that no bound provider could enforce.
-func resolvePermissions(defaults, own *PermissionsConfig, standards *StandardsConfig, bound []ProviderConfig) (PermissionsConfig, error) {
+func resolvePermissions(defaults, own *PermissionsConfig, standards *StandardsConfig, frozen []string, bound []ProviderConfig) (PermissionsConfig, error) {
 	var out PermissionsConfig
 	if defaults != nil {
 		out.Allow = append(out.Allow, defaults.Allow...)
@@ -145,8 +166,22 @@ func resolvePermissions(defaults, own *PermissionsConfig, standards *StandardsCo
 		}
 		out.Deny = appendMissing(out.Deny, own.Deny...)
 	}
+	enforceable := false
+	for _, p := range bound {
+		if caps, err := CapabilitiesFor(p.Type); err == nil && caps.SupportsToolFlags {
+			enforceable = true
+		}
+	}
 	if standards != nil {
 		out.Deny = appendMissing(out.Deny, BaselineDeny...)
+		if enforceable {
+			// Block edits to frozen paths as they happen, not just at review. Providers
+			// without per-run flags would need these in shared settings, where they
+			// would also block people.
+			for _, f := range frozen {
+				out.Deny = appendMissing(out.Deny, "Edit(./"+strings.TrimPrefix(strings.TrimSpace(f), "./")+")")
+			}
+		}
 	}
 	for _, r := range append(append([]string(nil), out.Allow...), out.Deny...) {
 		if !permissionRe.MatchString(r) {
@@ -159,12 +194,6 @@ func resolvePermissions(defaults, own *PermissionsConfig, standards *StandardsCo
 		}
 	}
 
-	enforceable := false
-	for _, p := range bound {
-		if caps, err := CapabilitiesFor(p.Type); err == nil && caps.SupportsToolFlags {
-			enforceable = true
-		}
-	}
 	if own != nil && len(own.Allow) > 0 && !enforceable {
 		return out, fmt.Errorf("permissions.allow is only enforced for %s; for other providers use .claude/settings.json or the environment's network.allowlist", ProviderTypeClaudeCodeAction)
 	}
@@ -204,16 +233,28 @@ func appendMissing(list []string, items ...string) []string {
 }
 
 // RenderStandards builds the prompt section that tells an agent which standards its
-// pull request is held to. Every line corresponds to something check-pr evaluates.
+// pull request is held to. Keep it short: every automation pays for it on every run.
 func RenderStandards(s StandardsConfig, defaultBranch string) string {
 	var b strings.Builder
 	b.WriteString("\n\n---\n\n## Engineering standards\n\n")
-	b.WriteString("These are checked automatically on your pull request.\n\n")
+	b.WriteString("Your pull request is checked against these.\n\n")
 	b.WriteString("- **Reuse first.** Before writing a function, run `agent-factory search \"<what it does>\"` and reuse or extend a match. ")
 	fmt.Fprintf(&b, "New code at least %s%% similar to other code in the repository fails review.\n", strconv.FormatFloat(s.Duplicates.Threshold*100, 'f', -1, 64))
-	b.WriteString("- **Test every behavior change**, with a test that fails without it. Do not delete, skip, or loosen a test to get a pass.\n")
+	b.WriteString("- **Write acceptance criteria as tests before the code.** Assert expected values independently: never compute them with the code under test. ")
+	b.WriteString("Use property or fuzz tests where inputs vary, and commit every input that broke the code. Do not delete, skip, or loosen a test to get a pass.\n")
+	b.WriteString("- **Hide steps behind simple interfaces.** If callers must make calls in a certain order, offer one call that does it.\n")
+	b.WriteString("- **Read a function's definition before calling it.** Do not guess signatures or return types.\n")
+	b.WriteString("- **Fix the source, not the output.** Change what generates a file, then regenerate it.\n")
 	fmt.Fprintf(&b, "- **Turn rules into checks.** Enforce a new convention with a test or lint, not prose. Agent instruction files must stay within %d lines.\n", s.MaxInstructionLines)
 	b.WriteString("- **Stay within your permissions.** If a command is denied, report it; do not work around it.\n")
+	fmt.Fprintf(&b, "- **Stop after %d failed attempts** at the same check. Report what fails and what you tried.\n", s.MaxAttempts)
+	for _, bd := range s.Boundaries {
+		fmt.Fprintf(&b, "- **Import boundary:** `%s` must not import `%s`.", strings.Join(bd.Paths, "`, `"), strings.Join(bd.DenyImports, "`, `"))
+		if r := strings.TrimSpace(bd.Reason); r != "" {
+			b.WriteString(" " + r)
+		}
+		b.WriteString("\n")
+	}
 	if len(s.Rules) > 0 {
 		b.WriteString("\nRepository rules, each enforced by its command:\n\n")
 		for _, r := range s.Rules {

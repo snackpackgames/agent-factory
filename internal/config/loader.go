@@ -620,7 +620,7 @@ func resolveAutomation(rctx resolveContext, autoPath string, auto Automation) (R
 	for i, pName := range providerNames {
 		bound[i] = providers[pName]
 	}
-	ra.Permissions, err = resolvePermissions(factory.Defaults.Permissions, auto.Permissions, rctx.standards, bound)
+	ra.Permissions, err = resolvePermissions(factory.Defaults.Permissions, auto.Permissions, rctx.standards, rctx.frozen, bound)
 	if err != nil {
 		return zero, err
 	}

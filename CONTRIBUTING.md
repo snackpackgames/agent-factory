@@ -6,12 +6,12 @@
 - Before opening a PR, run the same checks CI enforces (`.github/workflows/ci.yml`):
 
 ```bash
-gofmt -l .                                        # must print nothing
-go vet ./...
-go test -race -count=1 -covermode=atomic ./...    # total coverage must stay >= 75%
-go run ./cmd/agent-factory standards              # repository rules, duplicates, instruction size
+make check     # gofmt, vet, race tests, standards, security scan, fuzzing
+make mutate    # optional: operator changes on your lines that no test notices
 ```
 
+- Total statement coverage must stay at or above 75%.
+- When fuzzing finds a failing input, commit the file Go writes under `testdata/fuzz/` with the fix.
 - Repository rules live in `.agent-factory/factory.yaml` under `standards.rules`, each with a test (mostly in `internal/repolint`). To add a rule, add its check first. See [`docs/standards.md`](docs/standards.md).
 
 - When editing Go YAML types in `internal/config/types.go` or `internal/config/providers.go`, update `schemas/*.json` in the same PR. `TestJSONSchemasMatchGoDSLTypes` fails closed on any struct-to-schema or provider-enum drift.

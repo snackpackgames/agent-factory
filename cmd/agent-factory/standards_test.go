@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -43,6 +44,9 @@ providers:
   cs: {type: claude-code-schedule}
 standards:
   max_instruction_lines: 5
+  max_attempts: 2
+  boundaries:
+    - {paths: [app/domain/**], deny_imports: ["**/infra/**"], reason: Dependencies point inward.}
   rules:
     - {name: no-todo, rule: TODO files are not committed., run: test ! -e app/TODO}
 `)
@@ -83,6 +87,13 @@ func TestRunStandards(t *testing.T) {
 		}, false, "changed without a test change"},
 		{"deleted test", func(r gitRepo) { r.git("rm", "-q", "app/sum_test.go") }, false, "[warn] tests: deletes test files: app/sum_test.go"},
 		{"instruction bloat", func(r gitRepo) { r.write("AGENTS.md", strings.Repeat("x\n", 6)) }, true, "AGENTS.md has 6 lines (limit 5)"},
+		{"forbidden import", func(r gitRepo) {
+			r.write("app/domain/d.go", "package domain\n\nimport _ \"m.io/app/infra\"\n")
+		}, true, "app/domain/d.go imports m.io/app/infra (Dependencies point inward.)"},
+		{"import outside the fence", func(r gitRepo) {
+			r.write("app/other/d.go", "package other\n\nimport _ \"m.io/app/infra\"\n")
+		}, false, "[pass] boundaries"},
+		{"secret", func(r gitRepo) { r.write("app/k.txt", "a\nkey=AKIA"+strings.Repeat("Q", 16)+"\n") }, true, "app/k.txt:2 AWS access key"},
 		{"broken rule", func(r gitRepo) { r.write("app/TODO", "later\n") }, true, "TODO files are not committed. (exit 1)"},
 	}
 	for _, c := range cases {
@@ -186,5 +197,148 @@ func TestRunSearch(t *testing.T) {
 	// The cache must not show up as a change.
 	if files, err := gitPaths(r.dir, "ls-files", "--others", "--exclude-standard"); err != nil || len(files) != 0 {
 		t.Errorf("search left untracked files %v (err=%v)", files, err)
+	}
+}
+
+func TestPreexistingProblemsOnlyWarn(t *testing.T) {
+	r := standardsRepo(t)
+	token := "ghp_" + strings.Repeat("a", 36)
+	r.write("app/domain/d.go", "package domain\n\nimport _ \"m.io/app/infra\"\n")
+	r.write("app/k.txt", token+"\n")
+	r.commit("existing problems")
+	r.write("app/k.txt", token+"\nmore\n")
+	out, err := standards(t)
+	if err != nil || !strings.Contains(out, "[warn] boundaries: existing violations") || !strings.Contains(out, "[pass] secrets") {
+		t.Errorf("err = %v\n%s", err, out)
+	}
+	if strings.Contains(out, token) {
+		t.Error("output leaks the credential")
+	}
+}
+
+// hook sends one event to runHook and returns the reason it blocked with, if any.
+func hook(t *testing.T, event map[string]any) string {
+	t.Helper()
+	raw, err := json.Marshal(event)
+	if err != nil {
+		t.Fatal(err)
+	}
+	in := filepath.Join(t.TempDir(), "event.json")
+	if err := os.WriteFile(in, raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	orig := os.Stdin
+	os.Stdin = f
+	defer func() { os.Stdin = orig }()
+	out, err := captureStdout(t, func() error { return runHook([]string{"--base", "main"}) })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out == "" {
+		return ""
+	}
+	var d struct{ Decision, Reason string }
+	if err := json.Unmarshal([]byte(out), &d); err != nil || d.Decision != "block" {
+		t.Fatalf("unexpected hook output %q (err=%v)", out, err)
+	}
+	return d.Reason
+}
+
+func TestHookChecksOnlyTheEditedFile(t *testing.T) {
+	r := standardsRepo(t)
+	r.write("app/copy.go", strings.ReplaceAll(helperSource, "SumPositive", "AddPositive"))
+	r.write("app/ok.go", "package app\n")
+	edit := func(path string) string {
+		return hook(t, map[string]any{"hook_event_name": "PostToolUse", "tool_input": map[string]any{"file_path": path}})
+	}
+	if got := edit(filepath.Join(r.dir, "app/copy.go")); !strings.Contains(got, "similar to app/sum.go") {
+		t.Errorf("duplicate not reported: %q", got)
+	}
+	for _, clean := range []string{filepath.Join(r.dir, "app/ok.go"), filepath.Join(t.TempDir(), "x.go"), ""} {
+		if got := edit(clean); got != "" {
+			t.Errorf("edit of %q blocked: %s", clean, got)
+		}
+	}
+}
+
+func TestHookStopCapsAttempts(t *testing.T) {
+	r := standardsRepo(t)
+	stop := func(session string) string {
+		return hook(t, map[string]any{"hook_event_name": "Stop", "session_id": session})
+	}
+	if got := stop("a"); got != "" {
+		t.Fatalf("clean tree blocked: %s", got)
+	}
+	r.write("app/TODO", "later\n")
+	for _, want := range []string{"attempt 1 of 2", "attempt 2 of 2"} {
+		if got := stop("a"); !strings.Contains(got, want) || !strings.Contains(got, "TODO files are not committed.") {
+			t.Fatalf("got %q, want %q", got, want)
+		}
+	}
+	if got := stop("b"); !strings.Contains(got, "attempt 1 of 2") {
+		t.Errorf("sessions must count separately: %q", got)
+	}
+	if got := stop("a"); got != "" {
+		t.Errorf("still blocking after the cap: %s", got)
+	}
+	if got := stop("a"); !strings.Contains(got, "attempt 1 of 2") {
+		t.Errorf("the next prompt should get fresh attempts: %q", got)
+	}
+	if err := os.Remove(filepath.Join(r.dir, "app/TODO")); err != nil {
+		t.Fatal(err)
+	}
+	if got := stop("a"); got != "" {
+		t.Errorf("fixed tree blocked: %s", got)
+	}
+}
+
+func TestDuplicateThresholdOfOneStillCatchesExactCopies(t *testing.T) {
+	r := standardsRepo(t)
+	b, err := os.ReadFile(filepath.Join(r.dir, ".agent-factory/factory.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(".agent-factory/factory.yaml", string(b)+"  duplicates: {threshold: 1, exclude: [legacy/**]}\n")
+	r.write("legacy/sum.go", helperSource)
+	if out, err := standards(t); err != nil {
+		t.Errorf("excluded path was compared: %v\n%s", err, out)
+	}
+	if out, err := captureStdout(t, func() error { return runSearch([]string{"sum positive"}) }); err != nil || strings.Contains(out, "legacy/") {
+		t.Errorf("search ignored the exclude list: %v\n%s", err, out)
+	}
+	r.write("app/copy.go", helperSource)
+	if out, err := standards(t); err == nil {
+		t.Errorf("exact copy passed at threshold 1:\n%s", out)
+	}
+}
+
+func TestDoctorReportsMissingDenyRules(t *testing.T) {
+	r := standardsRepo(t)
+	doctor := func() string {
+		out, err := captureStdout(t, func() error { return runDoctor(nil) })
+		if err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	if out := doctor(); !strings.Contains(out, "does not deny: "+strings.Join(config.BaselineDeny, ", ")) || !strings.Contains(out, "standards=on") {
+		t.Errorf("missing settings not reported:\n%s", out)
+	}
+	deny, err := json.Marshal(map[string]any{"permissions": map[string]any{"deny": config.BaselineDeny}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.write(".claude/settings.json", string(deny))
+	if out := doctor(); strings.Contains(out, "settings.json") {
+		t.Errorf("complete settings still reported:\n%s", out)
+	}
+	r.write(".claude/settings.json", "{")
+	if out := doctor(); !strings.Contains(out, "WARN .claude/settings.json") {
+		t.Errorf("broken settings not reported:\n%s", out)
 	}
 }

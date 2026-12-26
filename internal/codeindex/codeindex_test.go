@@ -132,6 +132,20 @@ func TestPathClassification(t *testing.T) {
 	}
 }
 
+func TestSubwords(t *testing.T) {
+	for id, want := range map[string][]string{
+		"parseHTTPServer": {"parse", "http", "server"},
+		"snake_case_ids":  {"snake", "case", "ids"},
+		"ListTriggers":    {"list", "trigger"},
+		"userID":          {"user", "id"},
+		"class":           {"class"},
+	} {
+		if got := subwords(id); !reflect.DeepEqual(got, want) {
+			t.Errorf("subwords(%q) = %q, want %q", id, got, want)
+		}
+	}
+}
+
 func TestCacheRoundTripAndRecovery(t *testing.T) {
 	cache := filepath.Join(t.TempDir(), "cache", "index.gob")
 	files := map[string]string{"a.go": original, "c.go": unrelated}

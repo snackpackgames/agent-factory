@@ -25,7 +25,7 @@ type StandardsInput struct {
 }
 
 // CheckStandards runs the static standards checks: instruction budgets, test changes,
-// and near-duplicate code. It never reads an embedding cache, which a pull request
+// near-duplicate code, import boundaries, and secrets. It never reads an embedding cache, which a pull request
 // could have tampered with.
 func CheckStandards(rep *Report, in StandardsInput) {
 	if in.Standards == nil {
@@ -34,6 +34,8 @@ func CheckStandards(rep *Report, in StandardsInput) {
 	checkInstructions(rep, in)
 	checkTests(rep, in)
 	checkDuplicates(rep, in)
+	checkBoundaries(rep, in)
+	checkSecrets(rep, in)
 }
 
 func checkInstructions(rep *Report, in StandardsInput) {

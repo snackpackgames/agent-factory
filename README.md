@@ -303,6 +303,8 @@ standards: {}
 
 - **Rules are tests:** each `standards.rules` entry pairs a rule with the command that enforces it.
 - **No duplicate code:** a local vector index fails new code that nearly copies existing code, and `agent-factory search` finds code to reuse.
+- **Fenced architecture:** `standards.boundaries` blocks imports that cross a layer, and new credentials are blocked too.
+- **Hooks, not reminders:** `agent-factory hook` checks each Claude Code edit and caps failed retries.
 - **Strict permissions:** `permissions.allow` / `deny` per automation, with broad grants rejected.
 - **Lean instructions:** `AGENTS.md`, `CLAUDE.md`, and similar files have a line budget.
 
@@ -323,6 +325,7 @@ Standards are opt-in because they change every compiled prompt. New factories sh
 | `agent-factory check-pr` | Checks an agent PR against guardrails read from its base ref: frozen paths, result block, and re-run `verify`/`hidden_verify`, plus [standards](docs/standards.md) when enabled (`--base`, `--branch`, `--body-file`, `--markdown`, `--no-verify`) |
 | `agent-factory standards` | Checks your working tree against the factory's engineering standards (`--base`, `--no-rules`) |
 | `agent-factory search "<description>"` | Finds existing code to reuse, using a local vector index (`--limit`) |
+| `agent-factory hook` | Runs the standards as a Claude Code PostToolUse or Stop hook (reads the event on stdin) |
 
 ### Gemini API commands
 

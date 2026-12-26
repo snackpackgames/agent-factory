@@ -386,13 +386,17 @@ func readCache(p string) cacheData {
 	return c
 }
 
-func writeCache(p string, c cacheData) error {
-	dir := filepath.Dir(p)
+// EnsureCacheDir creates a directory that git ignores without any .gitignore change.
+func EnsureCacheDir(dir string) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	// The cache directory ignores itself so adopters need no .gitignore change.
-	if err := os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*\n"), 0o644); err != nil {
+	return os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*\n"), 0o644)
+}
+
+func writeCache(p string, c cacheData) error {
+	dir := filepath.Dir(p)
+	if err := EnsureCacheDir(dir); err != nil {
 		return err
 	}
 	tmp, err := os.CreateTemp(dir, "index-*.tmp")

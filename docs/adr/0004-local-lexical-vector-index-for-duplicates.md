@@ -15,6 +15,6 @@ Duplicate protection embeds each declaration as sparse hashed vectors (normalize
 ## Consequences
 
 - Checks are offline, deterministic, and fast enough to rebuild from scratch, so `check-pr` never trusts a cache from the PR.
-- Independent rewrites with different names and structure are usually missed. `agent-factory search` and review cover part of that gap.
+- A learned embedding model would match functions by what they do. This index matches names and structure, so independent rewrites are usually missed. `agent-factory search` and review cover part of that gap.
 - Declarations are found with regular expressions, so unusual syntax may be split coarsely or missed.
 - Changing chunking or embedding requires bumping `cacheVersion` and rechecking the default threshold. On this repository, 0.85 flags near-identical client methods and leaves parallel formatters (0.74) alone.

@@ -86,6 +86,37 @@ jobs:
         with:
           command: standards
 
+  security:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable   # gosec needs a newer Go than this module
+      - name: Scan for insecure code
+        run: make security
+
+  mutation:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+      - name: Report mutants the tests miss
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          go run ./internal/tools/mutate -base "${BASE_SHA}" > mutants.txt || true
+          cat mutants.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          # Survivors may be equivalent code, so report them without blocking. A missing
+          # summary line means the tool itself broke.
+          grep -Eq 'mutants caught|No mutable Go changes' mutants.txt
+
   fuzz:
     runs-on: ubuntu-latest
     steps:
@@ -96,11 +127,7 @@ jobs:
       - name: Fuzz smoke checks
         run: |
           set -euo pipefail
-          go test -run=^$ -fuzz=FuzzRunsPerDay -fuzztime=5s ./internal/config
-          go test -run=^$ -fuzz=FuzzCompileGlob -fuzztime=5s ./internal/config
-          go test -run=^$ -fuzz=FuzzParseResultBlock -fuzztime=5s ./internal/prcheck
-          go test -run=^$ -fuzz=FuzzTriggerWireDecoding -fuzztime=5s ./internal/gemini
-          go test -run=^$ -fuzz=FuzzChunkSource -fuzztime=5s ./internal/codeindex
+          make fuzz
 
   examples-and-action:
     runs-on: ubuntu-latest

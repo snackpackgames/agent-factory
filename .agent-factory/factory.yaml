@@ -26,6 +26,13 @@ guardrails:
 # See docs/standards.md. Each rule is enforced by its command; keep prose out of AGENTS.md.
 standards:
   max_instruction_lines: 60
+  boundaries:
+    - paths: [internal/config/**, internal/codeindex/**]
+      deny_imports: ["github.com/snackpackgames/agent-factory/**"]
+      reason: These packages are leaves that everything else builds on.
+    - paths: [internal/**]
+      deny_imports: ["github.com/snackpackgames/agent-factory/cmd/**"]
+      reason: Commands depend on internal packages, never the reverse.
   rules:
     - name: dependencies
       rule: go.mod requires only gopkg.in/yaml.v3 beyond the standard library.

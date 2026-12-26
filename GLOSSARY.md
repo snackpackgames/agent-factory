@@ -131,7 +131,7 @@ Adopting the Open Factory Spec's file formats for skills, scorers, and repositor
 _Avoid_: OFS-conformant, OFS-compatible
 
 **Engineering Standards**:
-The opt-in `standards` block of a factory: rules, duplicate protection, permissions, and instruction budgets that every Routine is told about and the Validity Gate enforces.
+The opt-in `standards` block of a factory: rules, import boundaries, duplicate protection, permissions, and instruction budgets that every Routine is told about and the Validity Gate enforces.
 _Avoid_: Guidelines, best practices, conventions
 
 **Repository Rule**:
