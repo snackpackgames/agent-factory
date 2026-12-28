@@ -261,8 +261,8 @@ func RenderStandards(s StandardsConfig, defaultBranch string) string {
 			fmt.Fprintf(&b, "- `%s`: %s Check: `%s`\n", r.Name, strings.TrimSpace(r.Rule), strings.TrimSpace(r.Run))
 		}
 	}
-	fmt.Fprintf(&b, "\nBefore opening a pull request, run `agent-factory standards --base origin/%s` and fix every failure. ", defaultBranch)
-	b.WriteString("If `agent-factory` is missing, install it with `go install github.com/snackpackgames/agent-factory/cmd/agent-factory@main`; if you cannot, say so in the pull request.")
+	fmt.Fprintf(&b, "\nBefore opening or updating a pull request, run `agent-factory standards --base origin/%s` and fix every failure. ", defaultBranch)
+	b.WriteString("If `agent-factory` is missing, install it with `go install github.com/snackpackgames/agent-factory/cmd/agent-factory@main`; if you cannot, say so in the pull request.\n")
 	return b.String()
 }
 

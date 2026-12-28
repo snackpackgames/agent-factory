@@ -1,0 +1,38 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/automation.schema.json
+apiVersion: agent-factory/v1
+kind: Automation
+metadata:
+  name: build-slice
+  description: Build the next playable slice and prove its core loop with a regenerated playtest report
+
+enabled: true
+schedule: "23 4 * * *"
+
+prompt:
+  template: game://prompts/build-slice.md
+  vars:
+    LABEL: ready-for-agent
+
+objective:
+  goal: Deliver one playable slice from a labeled issue.
+  done_when:
+    - The slice's core loop runs from start to finish in the engine.
+    - Placeholder assets still to be replaced are listed in the pull request.
+  out_of_scope:
+    - Final art for a loop that does not play yet.
+
+verify:
+  - name: playtest
+    run: ./verify/playtest.sh
+
+output:
+  artifacts: [issue_url]
+  evidence:
+    - name: core-loop
+      type: playtest_report
+      verify: playtest
+      path: .playtest/core-loop.json
+      assertions:
+        - { op: delta, path: player.x, comparison: gt, value: 1 }
+        - { op: compare, path: player.health, comparison: gt, value: 0 }
+        - { op: event_occurred, event: level_complete }

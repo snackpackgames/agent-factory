@@ -137,18 +137,9 @@ func TestRunStandardsRequiresOptIn(t *testing.T) {
 
 func TestCheckPREnforcesBaseStandards(t *testing.T) {
 	r := standardsRepo(t)
-	loaded, err := config.Load(filepath.Join(r.dir, ".agent-factory"), config.LoadOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	prompt := loaded.Automations[0].RenderedPrompt
-	body := filepath.Join(t.TempDir(), "body.md")
-	if err := os.WriteFile(body, []byte(prompt[strings.Index(prompt, config.ResultBlockMarker):]), 0o644); err != nil {
-		t.Fatal(err)
-	}
 	check := func() (string, error) {
 		return captureStdout(t, func() error {
-			return runCheckPR([]string{"--base", "main", "--branch", "af/pickup/x", "--body-file", body})
+			return runCheckPR([]string{"--base", "main", "--branch", "af/pickup/x"})
 		})
 	}
 

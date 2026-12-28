@@ -56,7 +56,8 @@ Repository rules, each enforced by its command:
 - `workflow-permissions`: Every workflow declares least-privilege top-level permissions. Check: `go test ./internal/repolint -run TestWorkflowPermissions`
 - `windows-safe-git-tests`: Tests create git repositories through newGitRepo so Windows cleanup works. Check: `go test ./internal/repolint -run TestGitRepoHelper`
 
-Before opening a pull request, run `agent-factory standards --base origin/main` and fix every failure. If `agent-factory` is missing, install it with `go install github.com/snackpackgames/agent-factory/cmd/agent-factory@main`; if you cannot, say so in the pull request.
+Before opening or updating a pull request, run `agent-factory standards --base origin/main` and fix every failure. If `agent-factory` is missing, install it with `go install github.com/snackpackgames/agent-factory/cmd/agent-factory@main`; if you cannot, say so in the pull request.
+
 
 ---
 

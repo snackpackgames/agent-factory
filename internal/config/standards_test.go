@@ -61,10 +61,13 @@ func TestStandardsDefaultsReachEveryPrompt(t *testing.T) {
 		t.Errorf("defaults not applied: %+v", s)
 	}
 	prompt := lf.Automations[0].RenderedPrompt
-	for _, want := range []string{"## Engineering standards", "agent-factory search", "at least 85% similar", "--base origin/trunk", ResultBlockMarker, ClaudeSettingsGlob} {
+	for _, want := range []string{"## Engineering standards", "agent-factory search", "at least 85% similar", "--base origin/trunk"} {
 		if !strings.Contains(prompt, want) {
 			t.Errorf("prompt is missing %q", want)
 		}
+	}
+	if lf.Automations[0].HasContract || strings.Contains(prompt, ResultBlockMarker) {
+		t.Error("standards must not force a run contract on an automation that declares none")
 	}
 	if !MatchAny(lf.FrozenPaths, ".claude/settings.local.json") {
 		t.Errorf("Claude settings are not frozen: %v", lf.FrozenPaths)

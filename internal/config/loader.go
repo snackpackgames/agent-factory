@@ -476,7 +476,7 @@ func resolveAutomation(rctx resolveContext, autoPath string, auto Automation) (R
 	if err := validateSteps("verify", auto.Verify); err != nil {
 		return zero, err
 	}
-	if err := validateOutput(auto.Output); err != nil {
+	if err := validateOutput(auto.Output, auto.Verify); err != nil {
 		return zero, err
 	}
 
@@ -615,6 +615,7 @@ func resolveAutomation(rctx resolveContext, autoPath string, auto Automation) (R
 	}
 	if auto.Output != nil {
 		ra.OutputArtifacts = auto.Output.Artifacts
+		ra.Evidence = auto.Output.Evidence
 	}
 	bound := make([]ProviderConfig, len(providerNames))
 	for i, pName := range providerNames {
@@ -625,9 +626,9 @@ func resolveAutomation(rctx resolveContext, autoPath string, auto Automation) (R
 		return zero, err
 	}
 
-	// The contract is opt-in: without standards or objective/verify/output, automations keep their
-	// prompt byte-for-byte, so adopting this release does not replace live triggers.
-	ra.HasContract = rctx.standards != nil || auto.Objective != nil || len(auto.Verify) > 0 || auto.Output != nil
+	// The contract is opt-in: automations without objective/verify/output get no contract,
+	// even with standards on, because some update an existing PR instead of opening one.
+	ra.HasContract = auto.Objective != nil || len(auto.Verify) > 0 || auto.Output != nil
 
 	bindings := make([]ProviderBinding, 0, len(providerNames))
 	for _, pName := range providerNames {
@@ -652,12 +653,12 @@ func resolveAutomation(rctx resolveContext, autoPath string, auto Automation) (R
 		}
 
 		promptText := sourcePrompt
+		if rctx.standards != nil {
+			promptText += RenderStandards(*rctx.standards, firstNonEmpty(factory.Metadata.DefaultBranch, "main"))
+		}
 		if ra.HasContract {
 			raForContract := ra
 			raForContract.Model = model
-			if rctx.standards != nil {
-				promptText += RenderStandards(*rctx.standards, firstNonEmpty(factory.Metadata.DefaultBranch, "main"))
-			}
 			promptText += RenderContract(factory.Metadata.Name, raForContract, rctx.frozen)
 		}
 		sum := sha256.Sum256([]byte(promptText))

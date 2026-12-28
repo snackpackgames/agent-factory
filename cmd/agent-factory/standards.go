@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -185,14 +184,12 @@ func workingFiles(root string) ([]string, error) {
 // gitPaths runs a path-listing git command NUL-delimited, so unusual file names are not
 // quoted into strings that no longer match a glob.
 func gitPaths(dir string, args ...string) ([]string, error) {
-	cmd := exec.Command("git", append(args, "-z")...)
-	cmd.Dir = dir
-	out, err := cmd.Output()
+	out, err := gitOutput(dir, append(args, "-z")...)
 	if err != nil {
-		return nil, fmt.Errorf("git %s: %w", strings.Join(args, " "), err)
+		return nil, err
 	}
 	var paths []string
-	for _, p := range strings.Split(string(out), "\x00") {
+	for _, p := range strings.Split(out, "\x00") {
 		if p != "" {
 			paths = append(paths, p)
 		}
