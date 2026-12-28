@@ -1,0 +1,356 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/run-receipt.schema.json",
+  "title": "Run Receipt (observability/v1)",
+  "$ref": "#/$defs/RunReceipt",
+  "$defs": {
+    "RunReceipt": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "github",
+        "outcome",
+        "outcome_reason",
+        "started_at"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "automation": {
+          "type": "string"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "provider_type": {
+          "$ref": "#/$defs/ProviderType"
+        },
+        "model": {
+          "type": "string"
+        },
+        "prompt_sha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "github": {
+          "$ref": "#/$defs/GitHubContext"
+        },
+        "outcome": {
+          "$ref": "#/$defs/RunOutcome"
+        },
+        "outcome_reason": {
+          "$ref": "#/$defs/OutcomeReason"
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "duration_ms": {
+          "type": "integer"
+        },
+        "duration_api_ms": {
+          "type": "integer"
+        },
+        "num_turns": {
+          "type": "integer"
+        },
+        "num_steps": {
+          "type": "integer"
+        },
+        "interaction_id": {
+          "type": "string"
+        },
+        "environment_id": {
+          "type": "string"
+        },
+        "reused_environment": {
+          "type": "boolean"
+        },
+        "claude_session_id": {
+          "type": "string"
+        },
+        "api_error_status": {
+          "type": "integer"
+        },
+        "usage": {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        "cost_usd": {
+          "$ref": "#/$defs/CostUSD"
+        },
+        "cap_hit": {
+          "$ref": "#/$defs/CapHit"
+        },
+        "permission_denials": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PermissionDenial"
+          }
+        },
+        "correlation": {
+          "$ref": "#/$defs/Correlation"
+        },
+        "error_summary": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    },
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "observability/v1"
+      ]
+    },
+    "ProviderType": {
+      "type": "string",
+      "enum": [
+        "claude-code-action",
+        "claude-code-schedule",
+        "gemini-interactions",
+        "gemini-triggers"
+      ]
+    },
+    "GitHubContext": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repository",
+        "run_id",
+        "run_attempt"
+      ],
+      "properties": {
+        "repository": {
+          "type": "string"
+        },
+        "run_id": {
+          "type": "integer"
+        },
+        "run_attempt": {
+          "type": "integer"
+        },
+        "workflow": {
+          "type": "string"
+        },
+        "job": {
+          "type": "string"
+        },
+        "event": {
+          "type": "string"
+        },
+        "ref": {
+          "type": "string"
+        },
+        "sha": {
+          "type": "string"
+        }
+      }
+    },
+    "RunOutcome": {
+      "type": "string",
+      "enum": [
+        "running",
+        "succeeded",
+        "idle_skipped",
+        "incomplete",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "OutcomeReason": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "disabled_in_config",
+        "empty_queue",
+        "max_total_tokens",
+        "max_cumulative_tokens",
+        "max_turns",
+        "max_budget_usd",
+        "timeout",
+        "api_error",
+        "permission_denied",
+        "execution_error",
+        "cancelled"
+      ]
+    },
+    "TokenUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input_tokens",
+        "cached_tokens",
+        "output_tokens",
+        "thought_tokens",
+        "total_tokens"
+      ],
+      "properties": {
+        "input_tokens": {
+          "type": "integer"
+        },
+        "cached_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        },
+        "thought_tokens": {
+          "type": "integer"
+        },
+        "total_tokens": {
+          "type": "integer"
+        },
+        "per_model": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelUsage"
+          }
+        }
+      }
+    },
+    "ModelUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "input_tokens",
+        "cached_tokens",
+        "output_tokens",
+        "thought_tokens",
+        "total_tokens"
+      ],
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "input_tokens": {
+          "type": "integer"
+        },
+        "cached_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        },
+        "thought_tokens": {
+          "type": "integer"
+        },
+        "total_tokens": {
+          "type": "integer"
+        },
+        "cost_usd": {
+          "$ref": "#/$defs/CostUSD"
+        }
+      }
+    },
+    "CostUSD": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "basis",
+        "billing_mode"
+      ],
+      "properties": {
+        "amount": {
+          "type": "number"
+        },
+        "basis": {
+          "$ref": "#/$defs/CostBasis"
+        },
+        "billing_mode": {
+          "$ref": "#/$defs/BillingMode"
+        }
+      }
+    },
+    "CostBasis": {
+      "type": "string",
+      "enum": [
+        "price_table_estimate",
+        "sdk_estimate",
+        "subscription_na",
+        "unobserved"
+      ]
+    },
+    "BillingMode": {
+      "type": "string",
+      "enum": [
+        "api_payg",
+        "subscription",
+        "unknown"
+      ]
+    },
+    "CapHit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "limit",
+        "observed"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/CapKind"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "observed": {
+          "type": "number"
+        }
+      }
+    },
+    "CapKind": {
+      "type": "string",
+      "enum": [
+        "max_total_tokens",
+        "max_cumulative_tokens",
+        "max_turns",
+        "max_budget_usd",
+        "timeout"
+      ]
+    },
+    "PermissionDenial": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "count"
+      ],
+      "properties": {
+        "tool": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        }
+      }
+    },
+    "Correlation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branch_name": {
+          "type": "string"
+        },
+        "linked_prs": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "linked_issues": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  }
+}

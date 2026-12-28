@@ -1,0 +1,1281 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://raw.githubusercontent.com/snackpackgames/agent-factory/main/schemas/observability-v1.schema.json",
+  "title": "Agent Factory observability/v1",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/RepoSnapshot"
+    },
+    {
+      "$ref": "#/$defs/OrgRollup"
+    },
+    {
+      "$ref": "#/$defs/TimelineEntry"
+    },
+    {
+      "$ref": "#/$defs/ActionAuditEntry"
+    }
+  ],
+  "$defs": {
+    "RepoSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "repo",
+        "role",
+        "visibility",
+        "captured_at",
+        "has_agent_factory",
+        "has_run_receipts",
+        "queue"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/RepoRole"
+        },
+        "visibility": {
+          "$ref": "#/$defs/Visibility"
+        },
+        "captured_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "health": {
+          "$ref": "#/$defs/RepoHealth"
+        },
+        "has_agent_factory": {
+          "type": "boolean"
+        },
+        "has_run_receipts": {
+          "type": "boolean"
+        },
+        "thresholds": {
+          "$ref": "#/$defs/Thresholds"
+        },
+        "automations": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AutomationStatus"
+          }
+        },
+        "runs": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Run"
+          }
+        },
+        "observed_side_effects": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ObservedSideEffect"
+          }
+        },
+        "queue": {
+          "$ref": "#/$defs/QueueState"
+        },
+        "actions_minutes": {
+          "$ref": "#/$defs/ActionsMinutes"
+        },
+        "sync_states": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/SourceSyncState"
+          }
+        }
+      }
+    },
+    "SchemaVersion": {
+      "type": "string",
+      "enum": [
+        "observability/v1"
+      ]
+    },
+    "RepoRole": {
+      "type": "string",
+      "enum": [
+        "active",
+        "auxiliary"
+      ]
+    },
+    "Visibility": {
+      "type": "string",
+      "enum": [
+        "public",
+        "private"
+      ]
+    },
+    "RepoHealth": {
+      "type": "string",
+      "enum": [
+        "broken",
+        "degraded",
+        "healthy",
+        "auxiliary",
+        "paused"
+      ]
+    },
+    "Thresholds": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "stuck_issue_hours": {
+          "type": "integer"
+        },
+        "cron_delay_warn_minutes": {
+          "type": "integer"
+        },
+        "cron_delay_degraded_minutes": {
+          "type": "integer"
+        },
+        "untriaged_pr_hours": {
+          "type": "integer"
+        },
+        "quiet_missed_intervals": {
+          "type": "integer"
+        },
+        "quiet_undeclared_hours": {
+          "type": "integer"
+        }
+      }
+    },
+    "AutomationStatus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repo",
+        "automation_name",
+        "provider_name",
+        "provider_type",
+        "mode",
+        "state"
+      ],
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "automation_name": {
+          "type": "string"
+        },
+        "provider_name": {
+          "type": "string"
+        },
+        "provider_type": {
+          "$ref": "#/$defs/ProviderType"
+        },
+        "mode": {
+          "$ref": "#/$defs/ObservabilityMode"
+        },
+        "state": {
+          "$ref": "#/$defs/AutomationState"
+        },
+        "schedule": {
+          "type": "string"
+        },
+        "time_zone": {
+          "type": "string"
+        },
+        "expected_interval_seconds": {
+          "type": "integer"
+        },
+        "next_run_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "last_activity_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "consecutive_failure_count": {
+          "type": "integer"
+        },
+        "max_consecutive_failures": {
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActionDescriptor"
+          }
+        }
+      }
+    },
+    "ProviderType": {
+      "type": "string",
+      "enum": [
+        "claude-code-action",
+        "claude-code-schedule",
+        "gemini-interactions",
+        "gemini-triggers"
+      ]
+    },
+    "ObservabilityMode": {
+      "type": "string",
+      "enum": [
+        "direct_api",
+        "ci_receipt",
+        "side_effect_only"
+      ]
+    },
+    "AutomationState": {
+      "type": "string",
+      "enum": [
+        "active",
+        "disabled_in_config",
+        "disabled_manually",
+        "disabled_inactivity",
+        "auto_paused"
+      ]
+    },
+    "ActionDescriptor": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "type",
+        "mode",
+        "label"
+      ],
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/ActionType"
+        },
+        "mode": {
+          "$ref": "#/$defs/ActionMode"
+        },
+        "label": {
+          "type": "string"
+        },
+        "target": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    },
+    "ActionType": {
+      "type": "string",
+      "enum": [
+        "unassign_stuck_issue",
+        "dispatch_workflow",
+        "rerun_failed_jobs",
+        "cancel_run",
+        "enable_workflow",
+        "fire_gemini_run",
+        "cancel_gemini_run"
+      ]
+    },
+    "ActionMode": {
+      "type": "string",
+      "enum": [
+        "deep_link",
+        "executable"
+      ]
+    },
+    "Run": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "repo",
+        "automation_name",
+        "provider_name",
+        "provider_type",
+        "outcome",
+        "started_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "previous_attempt_id": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "automation_name": {
+          "type": "string"
+        },
+        "provider_name": {
+          "type": "string"
+        },
+        "provider_type": {
+          "$ref": "#/$defs/ProviderType"
+        },
+        "model": {
+          "type": "string"
+        },
+        "outcome": {
+          "$ref": "#/$defs/RunOutcome"
+        },
+        "outcome_reason": {
+          "$ref": "#/$defs/OutcomeReason"
+        },
+        "started_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "completed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "duration_ms": {
+          "type": "integer"
+        },
+        "cron_delay_seconds": {
+          "type": "integer"
+        },
+        "usage": {
+          "$ref": "#/$defs/UsageTelemetry"
+        },
+        "cap_hit": {
+          "$ref": "#/$defs/CapHit"
+        },
+        "permission_denials": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PermissionDenial"
+          }
+        },
+        "error_summary": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "failed_step": {
+          "type": "string"
+        },
+        "correlation": {
+          "$ref": "#/$defs/Correlation"
+        },
+        "correlation_confidence": {
+          "$ref": "#/$defs/CorrelationConfidence"
+        },
+        "url": {
+          "type": "string"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActionDescriptor"
+          }
+        }
+      }
+    },
+    "RunOutcome": {
+      "type": "string",
+      "enum": [
+        "running",
+        "succeeded",
+        "idle_skipped",
+        "incomplete",
+        "failed",
+        "cancelled"
+      ]
+    },
+    "OutcomeReason": {
+      "type": "string",
+      "enum": [
+        "completed",
+        "disabled_in_config",
+        "empty_queue",
+        "max_total_tokens",
+        "max_cumulative_tokens",
+        "max_turns",
+        "max_budget_usd",
+        "timeout",
+        "api_error",
+        "permission_denied",
+        "execution_error",
+        "cancelled"
+      ]
+    },
+    "UsageTelemetry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "input_tokens",
+        "cached_tokens",
+        "output_tokens",
+        "thought_tokens",
+        "total_tokens"
+      ],
+      "properties": {
+        "input_tokens": {
+          "type": "integer"
+        },
+        "cached_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        },
+        "thought_tokens": {
+          "type": "integer"
+        },
+        "total_tokens": {
+          "type": "integer"
+        },
+        "per_model": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ModelUsage"
+          }
+        },
+        "cost_usd": {
+          "$ref": "#/$defs/CostUSD"
+        }
+      }
+    },
+    "ModelUsage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "model",
+        "input_tokens",
+        "cached_tokens",
+        "output_tokens",
+        "thought_tokens",
+        "total_tokens"
+      ],
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "input_tokens": {
+          "type": "integer"
+        },
+        "cached_tokens": {
+          "type": "integer"
+        },
+        "output_tokens": {
+          "type": "integer"
+        },
+        "thought_tokens": {
+          "type": "integer"
+        },
+        "total_tokens": {
+          "type": "integer"
+        },
+        "cost_usd": {
+          "$ref": "#/$defs/CostUSD"
+        }
+      }
+    },
+    "CostUSD": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "basis",
+        "billing_mode"
+      ],
+      "properties": {
+        "amount": {
+          "type": "number"
+        },
+        "basis": {
+          "$ref": "#/$defs/CostBasis"
+        },
+        "billing_mode": {
+          "$ref": "#/$defs/BillingMode"
+        }
+      }
+    },
+    "CostBasis": {
+      "type": "string",
+      "enum": [
+        "price_table_estimate",
+        "sdk_estimate",
+        "subscription_na",
+        "unobserved"
+      ]
+    },
+    "BillingMode": {
+      "type": "string",
+      "enum": [
+        "api_payg",
+        "subscription",
+        "unknown"
+      ]
+    },
+    "CapHit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "limit",
+        "observed"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/CapKind"
+        },
+        "limit": {
+          "type": "number"
+        },
+        "observed": {
+          "type": "number"
+        }
+      }
+    },
+    "CapKind": {
+      "type": "string",
+      "enum": [
+        "max_total_tokens",
+        "max_cumulative_tokens",
+        "max_turns",
+        "max_budget_usd",
+        "timeout"
+      ]
+    },
+    "PermissionDenial": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "count"
+      ],
+      "properties": {
+        "tool": {
+          "type": "string"
+        },
+        "count": {
+          "type": "integer"
+        }
+      }
+    },
+    "Correlation": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "branch_name": {
+          "type": "string"
+        },
+        "linked_prs": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "linked_issues": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        }
+      }
+    },
+    "CorrelationConfidence": {
+      "type": "string",
+      "enum": [
+        "exact",
+        "inferred"
+      ]
+    },
+    "ObservedSideEffect": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "repo",
+        "kind",
+        "subject_id",
+        "detection_source",
+        "observed_at"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/SideEffectKind"
+        },
+        "subject_id": {
+          "type": "string"
+        },
+        "automation_name": {
+          "type": "string"
+        },
+        "provider_name": {
+          "type": "string"
+        },
+        "provider_type": {
+          "$ref": "#/$defs/ProviderType"
+        },
+        "routine": {
+          "$ref": "#/$defs/Routine"
+        },
+        "detection_source": {
+          "$ref": "#/$defs/DetectionSource"
+        },
+        "observed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    },
+    "SideEffectKind": {
+      "type": "string",
+      "enum": [
+        "pr_opened",
+        "pr_fixup_comment",
+        "issue_comment",
+        "commit"
+      ]
+    },
+    "Routine": {
+      "type": "string",
+      "enum": [
+        "pickup",
+        "fixup",
+        "wayfinding",
+        "pr-triage",
+        "interactive"
+      ]
+    },
+    "DetectionSource": {
+      "type": "string",
+      "enum": [
+        "result_block",
+        "provenance_marker",
+        "label",
+        "branch_pattern",
+        "commit_author"
+      ]
+    },
+    "QueueState": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "merge_gate": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MergeGateItem"
+          }
+        },
+        "ready_queue": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ReadyIssue"
+          }
+        }
+      }
+    },
+    "MergeGateItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "number",
+        "title",
+        "state",
+        "detection_source",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "number": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "state": {
+          "$ref": "#/$defs/MergeGateState"
+        },
+        "detection_source": {
+          "$ref": "#/$defs/DetectionSource"
+        },
+        "routine": {
+          "$ref": "#/$defs/Routine"
+        },
+        "triage_rule": {
+          "type": "string"
+        },
+        "check_state": {
+          "$ref": "#/$defs/CheckState"
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActionDescriptor"
+          }
+        }
+      }
+    },
+    "MergeGateState": {
+      "type": "string",
+      "enum": [
+        "needs_human_review",
+        "fixup_needs_human",
+        "fixup_gave_up",
+        "untriaged",
+        "queued_auto_merge"
+      ]
+    },
+    "CheckState": {
+      "type": "string",
+      "enum": [
+        "success",
+        "failure",
+        "pending",
+        "none"
+      ]
+    },
+    "ReadyIssue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "number",
+        "title",
+        "created_at",
+        "updated_at"
+      ],
+      "properties": {
+        "number": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "assignees": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "linked_open_prs": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          }
+        },
+        "blocked_by": {
+          "type": "integer"
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/Blocker"
+          }
+        },
+        "created_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "ready_since": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "actions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ActionDescriptor"
+          }
+        }
+      }
+    },
+    "Blocker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repo",
+        "number",
+        "title",
+        "state",
+        "url",
+        "is_cross_repo",
+        "is_tracked_repo"
+      ],
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "number": {
+          "type": "integer"
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        },
+        "is_cross_repo": {
+          "type": "boolean"
+        },
+        "is_tracked_repo": {
+          "type": "boolean"
+        }
+      }
+    },
+    "ActionsMinutes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "month",
+        "agent_workflow_minutes",
+        "other_ci_minutes"
+      ],
+      "properties": {
+        "month": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}$"
+        },
+        "agent_workflow_minutes": {
+          "type": "integer"
+        },
+        "other_ci_minutes": {
+          "type": "integer"
+        }
+      }
+    },
+    "SourceSyncState": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "status"
+      ],
+      "properties": {
+        "source": {
+          "$ref": "#/$defs/SyncSource"
+        },
+        "status": {
+          "$ref": "#/$defs/SyncStatus"
+        },
+        "last_attempt_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "last_success_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "error_code": {
+          "$ref": "#/$defs/SyncErrorCode"
+        },
+        "error_summary": {
+          "type": "string",
+          "maxLength": 512
+        }
+      }
+    },
+    "SyncSource": {
+      "type": "string",
+      "enum": [
+        "github_actions",
+        "github_queues",
+        "github_config",
+        "gemini_triggers",
+        "receipt_artifacts"
+      ]
+    },
+    "SyncStatus": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "stale_cache",
+        "error",
+        "not_configured"
+      ]
+    },
+    "SyncErrorCode": {
+      "type": "string",
+      "enum": [
+        "access_error",
+        "rate_limited",
+        "upstream_error"
+      ]
+    },
+    "OrgRollup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema_version",
+        "generated_at",
+        "window_seconds",
+        "worst_health",
+        "runs",
+        "spend",
+        "actions_budget"
+      ],
+      "properties": {
+        "schema_version": {
+          "$ref": "#/$defs/SchemaVersion"
+        },
+        "generated_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "window_seconds": {
+          "type": "integer"
+        },
+        "worst_health": {
+          "$ref": "#/$defs/RepoHealth"
+        },
+        "needs_attention": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/AttentionItem"
+          }
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/RepoRollup"
+          }
+        },
+        "runs": {
+          "$ref": "#/$defs/RunTally"
+        },
+        "spend": {
+          "$ref": "#/$defs/Spend"
+        },
+        "actions_budget": {
+          "$ref": "#/$defs/ActionsBudget"
+        }
+      }
+    },
+    "AttentionItem": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "tier",
+        "reason"
+      ],
+      "properties": {
+        "tier": {
+          "$ref": "#/$defs/AttentionTier"
+        },
+        "reason": {
+          "$ref": "#/$defs/AttentionReason"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "subject": {
+          "type": "string"
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    },
+    "AttentionTier": {
+      "type": "string",
+      "enum": [
+        "broken_budget_critical",
+        "degraded",
+        "needs_human_review"
+      ]
+    },
+    "AttentionReason": {
+      "type": "string",
+      "enum": [
+        "access_error",
+        "auto_paused",
+        "run_failed",
+        "actions_budget_critical",
+        "actions_budget_warning",
+        "run_incomplete",
+        "stuck_issue",
+        "quiet_unobserved",
+        "untriaged_pr",
+        "fixup_needs_human",
+        "cron_delay",
+        "needs_human_review"
+      ]
+    },
+    "RepoRollup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "repo",
+        "role",
+        "visibility",
+        "health",
+        "runs",
+        "spend",
+        "ready_unblocked",
+        "needs_human_review",
+        "observed_side_effects",
+        "actions_minutes"
+      ],
+      "properties": {
+        "repo": {
+          "type": "string"
+        },
+        "role": {
+          "$ref": "#/$defs/RepoRole"
+        },
+        "visibility": {
+          "$ref": "#/$defs/Visibility"
+        },
+        "health": {
+          "$ref": "#/$defs/RepoHealth"
+        },
+        "runs": {
+          "$ref": "#/$defs/RunTally"
+        },
+        "spend": {
+          "$ref": "#/$defs/Spend"
+        },
+        "ready_unblocked": {
+          "type": "integer"
+        },
+        "needs_human_review": {
+          "type": "integer"
+        },
+        "observed_side_effects": {
+          "type": "integer"
+        },
+        "actions_minutes": {
+          "type": "integer"
+        }
+      }
+    },
+    "RunTally": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total",
+        "running",
+        "succeeded",
+        "incomplete",
+        "failed",
+        "cancelled",
+        "idle_skipped",
+        "failure_rate"
+      ],
+      "properties": {
+        "total": {
+          "type": "integer"
+        },
+        "running": {
+          "type": "integer"
+        },
+        "succeeded": {
+          "type": "integer"
+        },
+        "incomplete": {
+          "type": "integer"
+        },
+        "failed": {
+          "type": "integer"
+        },
+        "cancelled": {
+          "type": "integer"
+        },
+        "idle_skipped": {
+          "type": "integer"
+        },
+        "failure_rate": {
+          "type": "number"
+        }
+      }
+    },
+    "Spend": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total_tokens",
+        "estimated_api_usd",
+        "estimated_subscription_equiv_usd",
+        "estimated_unknown_billing_usd",
+        "unmeasured_runs"
+      ],
+      "properties": {
+        "total_tokens": {
+          "type": "integer"
+        },
+        "estimated_api_usd": {
+          "type": "number"
+        },
+        "estimated_subscription_equiv_usd": {
+          "type": "number"
+        },
+        "estimated_unknown_billing_usd": {
+          "type": "number"
+        },
+        "unmeasured_runs": {
+          "type": "integer"
+        }
+      }
+    },
+    "ActionsBudget": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "month",
+        "allowance_minutes",
+        "used_minutes",
+        "agent_workflow_minutes",
+        "other_ci_minutes",
+        "actual_percent",
+        "projected_minutes",
+        "projected_percent",
+        "projection_suppressed",
+        "level"
+      ],
+      "properties": {
+        "month": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}$"
+        },
+        "allowance_minutes": {
+          "type": "integer"
+        },
+        "used_minutes": {
+          "type": "integer"
+        },
+        "agent_workflow_minutes": {
+          "type": "integer"
+        },
+        "other_ci_minutes": {
+          "type": "integer"
+        },
+        "actual_percent": {
+          "type": "number"
+        },
+        "projected_minutes": {
+          "type": "integer"
+        },
+        "projected_percent": {
+          "type": "number"
+        },
+        "projection_suppressed": {
+          "type": "boolean"
+        },
+        "level": {
+          "$ref": "#/$defs/BudgetLevel"
+        }
+      }
+    },
+    "BudgetLevel": {
+      "type": "string",
+      "enum": [
+        "ok",
+        "warning",
+        "critical"
+      ]
+    },
+    "TimelineEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "at"
+      ],
+      "properties": {
+        "kind": {
+          "$ref": "#/$defs/TimelineKind"
+        },
+        "at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "run": {
+          "$ref": "#/$defs/Run"
+        },
+        "side_effect": {
+          "$ref": "#/$defs/ObservedSideEffect"
+        }
+      }
+    },
+    "TimelineKind": {
+      "type": "string",
+      "enum": [
+        "run",
+        "observed_side_effect"
+      ]
+    },
+    "ActionAuditEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "timestamp",
+        "actor",
+        "repo",
+        "action_type",
+        "target",
+        "outcome"
+      ],
+      "properties": {
+        "timestamp": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "actor": {
+          "type": "string"
+        },
+        "repo": {
+          "type": "string"
+        },
+        "action_type": {
+          "$ref": "#/$defs/ActionType"
+        },
+        "target": {
+          "type": "string"
+        },
+        "precondition_snapshot": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "outcome": {
+          "$ref": "#/$defs/AuditOutcome"
+        },
+        "upstream_ref": {
+          "type": "string"
+        }
+      }
+    },
+    "AuditOutcome": {
+      "type": "string",
+      "enum": [
+        "succeeded",
+        "blocked",
+        "failed"
+      ]
+    }
+  }
+}
