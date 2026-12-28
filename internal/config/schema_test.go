@@ -116,6 +116,8 @@ func TestJSONSchemasMatchGoDSLTypes(t *testing.T) {
 		{"PromptConfig", reflect.TypeOf(PromptConfig{}), digObject(t, autoSchema, "properties", "prompt")},
 		{"ObjectiveConfig", reflect.TypeOf(ObjectiveConfig{}), digObject(t, autoSchema, "properties", "objective")},
 		{"OutputConfig", reflect.TypeOf(OutputConfig{}), digObject(t, autoSchema, "properties", "output")},
+		{"EvidenceConfig", reflect.TypeOf(EvidenceConfig{}), digObject(t, autoSchema, "properties", "output", "properties", "evidence", "items")},
+		{"EvidenceAssertion", reflect.TypeOf(EvidenceAssertion{}), digObject(t, autoSchema, "properties", "output", "properties", "evidence", "items", "properties", "assertions", "items")},
 	}
 
 	for _, c := range checks {

@@ -141,6 +141,27 @@ type OutputConfig struct {
 	// Artifacts are keys that must be present and non-empty in the result block's
 	// "artifacts" object (e.g. build_url, playtest_video).
 	Artifacts []string `yaml:"artifacts,omitempty" json:"artifacts,omitempty"`
+	// Evidence is machine-checked: check-pr regenerates each report itself by running
+	// the named verify step, then evaluates the assertions declared here.
+	Evidence []EvidenceConfig `yaml:"evidence,omitempty" json:"evidence,omitempty"`
+}
+
+// EvidenceConfig declares one typed report and what it must prove.
+type EvidenceConfig struct {
+	Name       string              `yaml:"name" json:"name"`
+	Type       string              `yaml:"type" json:"type"`     // "playtest_report"
+	Verify     string              `yaml:"verify" json:"verify"` // verify step that writes the report
+	Path       string              `yaml:"path" json:"path"`     // repo-relative report path
+	Assertions []EvidenceAssertion `yaml:"assertions" json:"assertions"`
+}
+
+// EvidenceAssertion is one check against the state or events observed in a report.
+type EvidenceAssertion struct {
+	Op         string `yaml:"op" json:"op"`                                     // "equals" | "compare" | "delta" | "event_occurred"
+	Path       string `yaml:"path,omitempty" json:"path,omitempty"`             // dot-separated state field
+	Comparison string `yaml:"comparison,omitempty" json:"comparison,omitempty"` // "eq" | "lt" | "lte" | "gt" | "gte"
+	Value      any    `yaml:"value,omitempty" json:"value,omitempty"`
+	Event      string `yaml:"event,omitempty" json:"event,omitempty"`
 }
 
 type AutomationMetadata struct {
@@ -203,6 +224,7 @@ type ResolvedAutomation struct {
 	Objective          *ObjectiveConfig
 	Verify             []VerifyStep
 	OutputArtifacts    []string
+	Evidence           []EvidenceConfig
 	// HasContract is true when objective, verify, or output is declared and the
 	// run contract was appended to the prompt.
 	HasContract bool

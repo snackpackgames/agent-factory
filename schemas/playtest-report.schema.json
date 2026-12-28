@@ -1,0 +1,16 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "agent-factory playtest report",
+  "description": "Written by a repo-owned recorder after it drives the game, and checked by check-pr against output.evidence assertions.",
+  "type": "object",
+  "required": ["schema", "status", "final_state"],
+  "properties": {
+    "schema": { "const": "agent-factory/playtest-report/v1" },
+    "status": { "type": "string", "enum": ["completed", "failed"], "description": "completed only when every planned input ran." },
+    "initial_state": { "type": "object", "description": "Game state before the first input. Required by delta assertions." },
+    "final_state": { "type": "object", "description": "Game state after the last input." },
+    "events": { "type": "array", "items": { "type": "string" }, "description": "Events observed during the run. Omit it if the game does not record events; use [] if none occurred." },
+    "errors": { "type": "array", "items": { "type": "string" }, "description": "Runtime errors. Any entry fails the check." },
+    "video": { "type": "string", "description": "Optional recording for human reviewers. Not checked." }
+  }
+}

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"flag"
 	"fmt"
@@ -15,6 +16,10 @@ import (
 	"github.com/snackpackgames/agent-factory/internal/prcheck"
 )
 
+// needsReviewExitCode is distinct from failure (1) and usage errors (2). It is non-zero
+// so a caller that only looks at the exit status cannot auto-merge unproven work.
+const needsReviewExitCode = 3
+
 // runCheckPR evaluates an agent PR against guardrails loaded from the PR's base ref,
 // so the PR under review cannot weaken the checks applied to it.
 func runCheckPR(args []string) error {
@@ -24,7 +29,9 @@ func runCheckPR(args []string) error {
 	head := fs.String("head", "HEAD", "Head git ref or SHA of the PR")
 	branch := fs.String("branch", "", "PR head branch name [required]")
 	bodyFile := fs.String("body-file", "", "File containing the PR description ('-' for stdin)")
+	automation := fs.String("automation", "", "Check the PR as this automation's and ignore any result block, so nothing the agent reports affects the verdict")
 	markdown := fs.Bool("markdown", false, "Format output as GitHub-flavored Markdown")
+	jsonOut := fs.String("json-out", "", "Also write the report as JSON to this file")
 	noVerify := fs.Bool("no-verify", false, "Skip re-running verify and hidden_verify commands")
 	verifyTimeout := fs.Duration("verify-timeout", 20*time.Minute, "Timeout per verify command")
 	tplDirs := kvFlags{}
@@ -77,41 +84,60 @@ func runCheckPR(args []string) error {
 		return fmt.Errorf("load guardrails from base ref %s: %w", *base, err)
 	}
 
-	diff, err := gitOutput(repoRoot, "diff", "--name-only", *base+"..."+*head)
+	// --no-renames lists both sides of a move, and -z disables path quoting, so a frozen
+	// path cannot be renamed away or hidden behind an escaped file name.
+	diff, err := gitOutput(repoRoot, "diff", "--name-only", "--no-renames", "-z", *base+"..."+*head)
 	if err != nil {
 		return fmt.Errorf("list changed files: %w", err)
 	}
 	var changed []string
-	for _, line := range strings.Split(diff, "\n") {
-		if l := strings.TrimSpace(line); l != "" {
-			changed = append(changed, l)
+	for _, path := range strings.Split(diff, "\x00") {
+		if path != "" {
+			changed = append(changed, path)
 		}
 	}
 
-	rep := prcheck.Evaluate(prcheck.Input{Loaded: loaded, Branch: *branch, Body: body, ChangedFiles: changed})
-	if !*noVerify {
+	rep := prcheck.Evaluate(prcheck.Input{Loaded: loaded, Branch: *branch, Body: body, ChangedFiles: changed, Automation: *automation})
+	if *noVerify {
+		prcheck.MarkEvidenceUnchecked(&rep)
+	} else {
 		prcheck.RunVerify(context.Background(), &rep, loaded.HiddenVerify, repoRoot, *verifyTimeout, prcheck.ShellRunner)
 	}
 
+	if *jsonOut != "" {
+		b, err := prcheck.FormatJSON(rep)
+		if err != nil {
+			return err
+		}
+		if err := os.WriteFile(*jsonOut, b, 0o644); err != nil {
+			return fmt.Errorf("write JSON report: %w", err)
+		}
+	}
 	if *markdown {
 		fmt.Print(prcheck.FormatMarkdown(rep))
 	} else {
 		fmt.Print(prcheck.FormatText(rep))
 	}
-	if rep.Failed() {
+	switch rep.Verdict() {
+	case prcheck.Fail:
 		return &exitCodeError{code: 1}
+	case prcheck.NeedsReview:
+		return &exitCodeError{code: needsReviewExitCode}
 	}
 	return nil
 }
 
+// gitOutput returns git's stdout only, so warnings on stderr cannot corrupt parsed output.
 func gitOutput(dir string, args ...string) (string, error) {
 	cmd := exec.Command("git", args...)
 	if dir != "" {
 		cmd.Dir = dir
 	}
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		return "", fmt.Errorf("git %s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(stderr.String()))
 	}
-	return string(out), nil
+	return stdout.String(), nil
 }

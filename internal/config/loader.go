@@ -461,7 +461,7 @@ func resolveAutomation(rctx resolveContext, autoPath string, auto Automation) (R
 	if err := validateSteps("verify", auto.Verify); err != nil {
 		return zero, err
 	}
-	if err := validateOutput(auto.Output); err != nil {
+	if err := validateOutput(auto.Output, auto.Verify); err != nil {
 		return zero, err
 	}
 
@@ -600,6 +600,7 @@ func resolveAutomation(rctx resolveContext, autoPath string, auto Automation) (R
 	}
 	if auto.Output != nil {
 		ra.OutputArtifacts = auto.Output.Artifacts
+		ra.Evidence = auto.Output.Evidence
 	}
 	// The contract is opt-in: automations without objective/verify/output keep their
 	// prompt byte-for-byte, so adopting this release does not replace live triggers.
