@@ -14,6 +14,18 @@ prompt:
     Review open pull requests missing a triage label, summarize risk and test
     coverage, and apply appropriate labels without modifying code.
 
+# Only what this automation needs; everything else is denied in CI.
+permissions:
+  allow:
+    - Read
+    - Grep
+    - Glob
+    - Bash(gh pr list:*)
+    - Bash(gh pr view:*)
+    - Bash(gh pr diff:*)
+    - Bash(gh pr edit:*)
+    - Bash(gh pr comment:*)
+
 objective:
   goal: Ensure every open PR has an up-to-date triage summary and label.
   done_when:

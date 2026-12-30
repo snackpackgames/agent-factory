@@ -33,6 +33,7 @@ type ProviderCapabilities struct {
 	CountsInDailyCap  bool   // counts toward WorstCaseDailyTokens when max_total_tokens > 0
 	SupportsAPIKeyEnv bool   // supports provider.api_key_env and provider.base_url
 	SupportsRenderDir bool   // supports provider.render_dir for checked-in rendered prompts
+	SupportsToolFlags bool   // permissions are enforced per run through CLI flags
 	DefaultAPIKeyEnv  string // default API key environment variable name
 }
 
@@ -83,6 +84,7 @@ var providerCapabilities = map[ProviderType]ProviderCapabilities{
 		MaxTimeoutSeconds: 0,
 		CountsInDailyCap:  false,
 		SupportsAPIKeyEnv: false,
+		SupportsToolFlags: true,
 	},
 }
 

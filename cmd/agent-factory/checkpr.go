@@ -32,7 +32,7 @@ func runCheckPR(args []string) error {
 	automation := fs.String("automation", "", "Check the PR as this automation's and ignore any result block, so nothing the agent reports affects the verdict")
 	markdown := fs.Bool("markdown", false, "Format output as GitHub-flavored Markdown")
 	jsonOut := fs.String("json-out", "", "Also write the report as JSON to this file")
-	noVerify := fs.Bool("no-verify", false, "Skip re-running verify and hidden_verify commands")
+	noVerify := fs.Bool("no-verify", false, "Skip re-running verify, hidden_verify, and standards.rules commands")
 	verifyTimeout := fs.Duration("verify-timeout", 20*time.Minute, "Timeout per verify command")
 	tplDirs := kvFlags{}
 	fs.Var(tplDirs, "template-dir", "Override a template scheme with a local directory (name=path)")
@@ -60,48 +60,40 @@ func runCheckPR(args []string) error {
 		body = string(b)
 	}
 
-	repoRoot, err := gitOutput("", "rev-parse", "--show-toplevel")
-	if err != nil {
-		return fmt.Errorf("check-pr must run inside a git checkout: %w", err)
-	}
-	repoRoot = strings.TrimSpace(repoRoot)
-
-	baseTree, err := os.MkdirTemp("", "agent-factory-base-")
+	repoRoot, err := gitRoot()
 	if err != nil {
 		return err
 	}
-	if _, err := gitOutput(repoRoot, "worktree", "add", "--detach", baseTree, *base); err != nil {
-		os.RemoveAll(baseTree)
-		return fmt.Errorf("check out base ref %s (fetch full history, e.g. actions/checkout fetch-depth: 0): %w", *base, err)
+	baseTree, cleanup, err := checkoutBase(repoRoot, *base)
+	if err != nil {
+		return err
 	}
-	defer func() {
-		_, _ = gitOutput(repoRoot, "worktree", "remove", "--force", baseTree)
-		os.RemoveAll(baseTree)
-	}()
+	defer cleanup()
 
 	loaded, err := config.Load(filepath.Join(baseTree, *dir), config.LoadOptions{TemplateDirs: tplDirs})
 	if err != nil {
 		return fmt.Errorf("load guardrails from base ref %s: %w", *base, err)
 	}
 
-	// --no-renames lists both sides of a move, and -z disables path quoting, so a frozen
-	// path cannot be renamed away or hidden behind an escaped file name.
-	diff, err := gitOutput(repoRoot, "diff", "--name-only", "--no-renames", "-z", *base+"..."+*head)
+	// --no-renames lists both sides of a move, so moving a file out of a frozen path is caught.
+	changed, err := gitPaths(repoRoot, "diff", "--name-only", "--no-renames", *base+"..."+*head)
 	if err != nil {
 		return fmt.Errorf("list changed files: %w", err)
 	}
-	var changed []string
-	for _, path := range strings.Split(diff, "\x00") {
-		if path != "" {
-			changed = append(changed, path)
-		}
-	}
 
 	rep := prcheck.Evaluate(prcheck.Input{Loaded: loaded, Branch: *branch, Body: body, ChangedFiles: changed, Automation: *automation})
+	if rep.IsAgentPR && loaded.Standards != nil {
+		if err := checkStandards(&rep, loaded.Standards, baseTree, repoRoot, changed); err != nil {
+			return err
+		}
+	}
 	if *noVerify {
 		prcheck.MarkEvidenceUnchecked(&rep)
 	} else {
 		prcheck.RunVerify(context.Background(), &rep, loaded.HiddenVerify, repoRoot, *verifyTimeout, prcheck.ShellRunner)
+		if rep.IsAgentPR && loaded.Standards != nil {
+			prcheck.RunRules(context.Background(), &rep, loaded.Standards.Rules, repoRoot, *verifyTimeout, prcheck.ShellRunner)
+		}
 	}
 
 	if *jsonOut != "" {

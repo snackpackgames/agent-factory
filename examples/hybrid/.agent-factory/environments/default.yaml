@@ -21,4 +21,5 @@ sandbox:
         credential: github-hybrid-pat
       - domain: github.com
         credential: github-hybrid-pat
-      - domain: "*"
+      - domain: proxy.golang.org     # Go modules; list only what verify needs
+      - domain: sum.golang.org

@@ -24,3 +24,7 @@ guardrails:
     - .github/workflows/**
     # The recorder and input plans decide what a playtest proves, so agents cannot edit them.
     - verify/**
+
+# Engineering standards for every automation (docs/standards.md): reuse before writing,
+# tests with every change, lean instruction files, and strict permissions.
+standards: {}

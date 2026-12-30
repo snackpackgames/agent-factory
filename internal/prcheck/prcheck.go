@@ -115,8 +115,12 @@ func (r Report) Verdict() Level {
 	if !r.IsAgentPR {
 		return Skipped
 	}
+	return grade(r.Findings)
+}
+
+func grade(findings []Finding) Level {
 	verdict := Pass
-	for _, f := range r.Findings {
+	for _, f := range findings {
 		switch f.Level {
 		case Fail:
 			return Fail
@@ -374,23 +378,7 @@ func RunVerify(ctx context.Context, rep *Report, hidden []config.VerifyStep, dir
 		if s.hidden {
 			check = "hidden check: " + s.Name
 		}
-		sctx, cancel := context.WithTimeout(ctx, timeout)
-		out, code, err := run(sctx, dir, s.Run)
-		timedOut := sctx.Err() == context.DeadlineExceeded
-		cancel()
-		f := Finding{Check: check, Level: Pass, Message: "exit 0"}
-		switch {
-		case timedOut:
-			f.Level, f.Message = Fail, fmt.Sprintf("timed out after %s", timeout)
-		case err != nil:
-			f.Level, f.Message = Fail, "could not run: "+err.Error()
-		case code != 0:
-			f.Level, f.Message = Fail, fmt.Sprintf("exit %d", code)
-		}
-		if f.Level == Fail && !s.hidden {
-			f.Detail = tail(out, 40)
-		}
-		rep.Findings = append(rep.Findings, f)
+		rep.Findings = append(rep.Findings, runStep(ctx, check, s.Run, s.hidden, dir, timeout, run))
 		// Grade now, before a later step can overwrite the report.
 		for _, e := range evidence {
 			checkEvidence(rep, dir, e)
@@ -406,6 +394,26 @@ func MarkEvidenceUnchecked(rep *Report) {
 	for _, e := range rep.Automation.Evidence {
 		rep.add(NeedsReview, "evidence: "+e.Name, "not checked: verify commands were skipped")
 	}
+}
+
+// runStep runs one command and grades it. Output is attached to failures unless hidden.
+func runStep(ctx context.Context, check, command string, hidden bool, dir string, timeout time.Duration, run Runner) Finding {
+	sctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	out, code, err := run(sctx, dir, command)
+	f := Finding{Check: check, Level: Pass, Message: "exit 0"}
+	switch {
+	case sctx.Err() == context.DeadlineExceeded:
+		f.Level, f.Message = Fail, fmt.Sprintf("timed out after %s", timeout)
+	case err != nil:
+		f.Level, f.Message = Fail, "could not run: "+err.Error()
+	case code != 0:
+		f.Level, f.Message = Fail, fmt.Sprintf("exit %d", code)
+	}
+	if f.Level == Fail && !hidden {
+		f.Detail = tail(out, 40)
+	}
+	return f
 }
 
 // FormatMarkdown renders the report as a PR comment.
@@ -433,7 +441,7 @@ func FormatMarkdown(rep Report) string {
 	}
 	for _, f := range rep.Findings {
 		if f.Detail != "" {
-			fmt.Fprintf(&b, "\n<details><summary>%s output (last lines)</summary>\n\n```\n%s\n```\n</details>\n", f.Check, f.Detail)
+			fmt.Fprintf(&b, "\n<details><summary>%s details</summary>\n\n```\n%s\n```\n</details>\n", f.Check, f.Detail)
 		}
 	}
 	return b.String()
@@ -448,6 +456,13 @@ func FormatText(rep Report) string {
 	if rep.Automation != nil {
 		fmt.Fprintf(&b, "Agent PR from %s\n", rep.Automation.DisplayName)
 	}
+	b.WriteString(FormatFindings(rep))
+	return b.String()
+}
+
+// FormatFindings renders the findings and verdict without agent PR context.
+func FormatFindings(rep Report) string {
+	var b strings.Builder
 	for _, f := range rep.Findings {
 		fmt.Fprintf(&b, "[%s] %s: %s\n", f.Level, f.Check, f.Message)
 		if f.Detail != "" {
@@ -456,7 +471,8 @@ func FormatText(rep Report) string {
 			}
 		}
 	}
-	switch rep.Verdict() {
+	// Not Verdict: standards reports have no agent PR, which Verdict calls skipped.
+	switch grade(rep.Findings) {
 	case Fail:
 		b.WriteString("\nResult: FAILED\n")
 	case NeedsReview:

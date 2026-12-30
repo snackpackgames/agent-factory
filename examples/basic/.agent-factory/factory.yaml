@@ -40,3 +40,7 @@ guardrails:
     - name: smoke
       run: ./verify/smoke.sh
   max_daily_tokens: 2000000       # validate fails if the worst-case daily spend exceeds this
+
+# Engineering standards for every automation (docs/standards.md): reuse before writing,
+# tests with every change, lean instruction files, and strict permissions.
+standards: {}
