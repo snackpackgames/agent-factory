@@ -2,13 +2,18 @@
 BASE ?= origin/main
 GOSEC := github.com/securego/gosec/v2/cmd/gosec@v2.31.0
 
-.PHONY: check lint test standards security fuzz mutate
+.PHONY: check lint rendered test standards security fuzz mutate
 
-check: lint test standards security fuzz
+check: lint rendered test standards security fuzz
 
 lint:
 	@test -z "$$(gofmt -l .)" || { gofmt -l .; echo "run gofmt -w"; exit 1; }
 	go vet ./...
+
+# Scheduled agents read the rendered prompts from main. Prompt text also comes from Go code,
+# so check on every change, not only when .agent-factory/ changes.
+rendered:
+	go run ./cmd/agent-factory render --all --check
 
 test:
 	go test -race -count=1 ./...

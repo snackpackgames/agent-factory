@@ -40,6 +40,8 @@ jobs:
           for f in schemas/*.json; do
             jq empty "$f"
           done
+      - name: Check rendered prompts are up to date
+        run: make rendered
 
   test:
     strategy:

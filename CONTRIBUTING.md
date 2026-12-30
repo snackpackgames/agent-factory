@@ -6,7 +6,7 @@
 - Before opening a PR, run the same checks CI enforces (`.github/workflows/ci.yml`):
 
 ```bash
-make check     # gofmt, vet, race tests, standards, security scan, fuzzing
+make check     # gofmt, vet, rendered prompts, race tests, standards, security scan, fuzzing
 make mutate    # optional: operator changes on your lines that no test notices
 ```
 
